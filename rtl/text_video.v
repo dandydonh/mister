@@ -40,7 +40,7 @@ module text_video(input wire clk, input wire cpu_clk,
     // stage 2: glyph row bits
     glyph<=font[{character[6:0],row1}];inv2<=character[7];bit2<=bit1;act2<=act1;hb2<=hb1;vb2<=vb1;hs2<=hs1;vs2<=vs1;
     // stage 3: pixel
-    {r,g,b}<=act2?((glyph[15-bit2]^inv2)?24'hc8e8c8:24'h101810):24'h101810;
+    {r,g,b}<=act2?((glyph[15-bit2]^inv2)?24'h28cc28:24'h000800):24'h000800;
     hblank<=hb2;vblank<=vb2;hsync<=hs2;vsync<=vs2;
   end
 endmodule
