@@ -6,6 +6,7 @@ output_files/
 greybox_tmp/
 simulation/
 *.rbf
+!/Zork.rbf
 *.sof
 *.rpt
 *.smsg

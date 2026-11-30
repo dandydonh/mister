@@ -16,7 +16,7 @@ The interpreter firmware is already built into `rtl/fw0.hex` .. `rtl/fw3.hex`, s
 
 ## Install
 
-1. Download `Zork.rbf` from the repo's Releases page (or build it as above) and copy it to your MiSTer SD card (for example in `_Other`).
+1. Copy the pre-compiled `Zork.rbf` from this repo (also attached to the Releases page) to your MiSTer SD card, for example in `_Other`. You can also build it yourself as above.
 2. Put story files (`.z3`, `.z5`, `.dat`) in `games/zork` on the SD card.
 3. Start the core and choose **Load Story** in the OSD.
 
