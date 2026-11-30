@@ -1,0 +1,31 @@
+# build output
+build/
+db/
+incremental_db/
+output_files/
+greybox_tmp/
+simulation/
+*.rbf
+*.sof
+*.rpt
+*.smsg
+*.summary
+*.done
+*.jdi
+*.pin
+*.log
+*.bak
+build_id.v
+c5_pin_model_dump.txt
+# simulation output
+sim/*.vvp
+sim/*.hex
+sim/*.ppm
+sim/*.png
+sim/*.txt
+sim/*.len
+sim/vl*/
+sim/base/
+sim/mr/
+sim/res/
+sim/zk/
