@@ -24,12 +24,21 @@ The core expects a MiSTer with an SDRAM module; the story is held in SDRAM (256 
 
 ## Stories
 
-No stories are included. Two freely distributable ones to try:
+Two freely distributable stories are included in `stories/` so you can try the core right away. Copy them to `games/zork` on the SD card:
 
-- **Madman** (V3): https://github.com/fredrikr/madman
-- **Mars, 2049 AD** (V5): https://fredrikr.itch.io/mars2049ad
+- `madman.z3` - **Madman** (V3). Original VIC-20 BASIC game by Ove Friman; Inform 6 port by Fredrik Ramsberg.
+- `mars2049ad.z5` - **Mars, 2049 AD** (V5), by Fredrik Ramsberg.
 
-Each keeps its own license and distribution terms; check them at the links above.
+They are included unchanged and are **not** covered by this project's license. Each keeps its own copyright and distribution terms. Mars, 2049 AD states that it can be distributed freely in unaltered form as long as no profit is involved. Keep the credits embedded in the story files (see `ABOUT` in Madman and `HELP` in Mars) when redistributing.
+
+SHA-256:
+
+```
+91a2fd7014af18f722dae224b7f53309dd5a71db608b052f7b82a56b5bf42cb1  madman.z3
+43b525723ce8721bc58d5c2f160d60d6e277833770fa354a652f7faef9e1658d  mars2049ad.z5
+```
+
+Other Z-machine stories (`.z3`, `.z5`, `.dat`) work too; add your own.
 
 ## Simulation
 
