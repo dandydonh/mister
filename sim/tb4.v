@@ -5,8 +5,8 @@ module tb2;
   reg [63:0] lastch=0; reg prompt_seen=0; time t_enter=0, t_reset=0, t_first=0; integer ncmd=0; reg [8*12-1:0] cname;
   reg clk=0; always #10 clk=~clk;
   reg reset=1;
-  wire trap; wire [11:0] ta; wire [7:0] td,tr; wire tw;
-  reg load_active=0, load_we=0; reg [18:0] load_addr=0; reg [7:0] load_data=0;
+  wire trap; wire [11:0] ta; wire [11:0] td,tr; wire [14:0] tga; wire [15:0] tgd; wire tgw; wire tw;
+  reg load_active=0, load_we=0; reg [19:0] load_addr=0; reg [7:0] load_data=0;
   reg [31:0] story_length=0; reg [7:0] load_count=0;
   wire [12:0] sa; wire [1:0] sba; wire [15:0] sdq; wire sdqml,sdqmh,sncs,sncas,snras,snwe,scke; wire load_wait;
   sdram_model sdm(.clk(clk),.cke(scke),.ncs(sncs),.nras(snras),.ncas(sncas),.nwe(snwe),.a(sa),.ba(sba),.dq(sdq),.dqml(sdqml),.dqmh(sdqmh));
@@ -18,14 +18,14 @@ module tb2;
   zork_soc soc(.clk(clk),.reset(reset),.key_push(key_push),.key_data(key_data),
     .load_active(load_active),.load_we(load_we),.load_addr(load_addr),.load_data(load_data),
     .story_length(story_length),.load_count(load_count),.trap(trap),
-    .text_addr(ta),.text_data(td),.text_write(tw),.text_read(tr),
+    .text_addr(ta),.text_data(td),.text_write(tw),.text_read(tr),.g_addr(tga),.g_data(tgd),.g_write(tgw),.font_length(32'd0),
     .SDRAM_A(sa),.SDRAM_BA(sba),.SDRAM_DQ(sdq),.SDRAM_DQML(sdqml),.SDRAM_DQMH(sdqmh),.SDRAM_nCS(sncs),
     .SDRAM_nCAS(sncas),.SDRAM_nRAS(snras),.SDRAM_nWE(snwe),.SDRAM_CKE(scke),.load_wait(load_wait),
     .img_mounted(img_mounted),.img_readonly(img_readonly),.img_size(img_size),
     .sd_rd(sd_rd),.sd_wr(sd_wr),.sd_lba(sd_lba),.sd_ack(sd_ack),.sd_buff_addr(sd_buff_addr),
     .sd_buff_dout(sd_buff_dout),.sd_buff_din(sd_buff_din),.sd_buff_wr(sd_buff_wr));
   wire ce,hb,hs,vb,vs; wire [7:0] r,g,b;
-  text_video v(.clk(clk),.cpu_clk(clk),.cpu_addr(ta),.cpu_data(td),.cpu_write(tw),.cpu_read(tr),
+  text_video v(.clk(clk),.cpu_clk(clk),.cpu_addr(ta),.cpu_data(td),.cpu_write(tw),.cpu_read(tr),.g_addr(tga),.g_data(tgd),.g_write(tgw),
     .ce_pix(ce),.hblank(hb),.hsync(hs),.vblank(vb),.vsync(vs),.r(r),.g(g),.b(b));
   reg enter_done=0; integer idle=0;
   // ---- profiler: clocks spent with mem_valid&&!ready, per region; plus completed transaction counts ----

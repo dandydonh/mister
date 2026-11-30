@@ -1,17 +1,18 @@
 // PicoRV32 SoC for MiSTer. Memory map (matches firmware):
 //  0x00000000 64K   firmware/stack block RAM
-//  0x10000000 4K    text RAM (80x32 cells, bit7 = inverse)
+//  0x10000000 4K    text RAM (80x32 cells, bit7 = inverse, bit8 = glyph high bit)
 //  0x20000000       I/O: +16 keyboard FIFO (PS/2 set-2 bytes), +28 story length, +32 load count
 //  0x30000000 256K  story pristine (SDRAM, read-only after load)
 //  0x30040000 136K  dynamic memory 64K | undo buffer (block RAM; PERF: was SDRAM). VM state/scratch now in firmware RAM.
 module zork_soc #(parameter FAST_MUL=1) (input wire clk, reset,
  input wire key_push, input wire [7:0] key_data,
  // story loader (HPS) writes RAM while CPU is in reset
- input wire load_active, load_we, input wire [18:0] load_addr, input wire [7:0] load_data,
- input wire [31:0] story_length, input wire [7:0] load_count,
+ input wire load_active, load_we, input wire [19:0] load_addr, input wire [7:0] load_data,   // load_addr[19]=1: font file (SDRAM 0x30080000..)
+ input wire [31:0] story_length, input wire [7:0] load_count, input wire [31:0] font_length,
  output wire trap,
- output wire [11:0] text_addr, output wire [7:0] text_data, output wire text_write,
- input wire [7:0] text_read,
+ output wire [11:0] text_addr, output wire [11:0] text_data, output wire text_write,
+ input wire [11:0] text_read,
+ output wire [14:0] g_addr, output wire [15:0] g_data, output wire g_write,
  // SDRAM module pins
  output wire [12:0] SDRAM_A, output wire [1:0] SDRAM_BA, inout wire [15:0] SDRAM_DQ,
  output wire SDRAM_DQML, SDRAM_DQMH, SDRAM_nCS, SDRAM_nCAS, SDRAM_nRAS, SDRAM_nWE, SDRAM_CKE,
@@ -78,21 +79,24 @@ module zork_soc #(parameter FAST_MUL=1) (input wire clk, reset,
 
   // ---- text RAM ----
   wire text_access=valid&&!ready&&addr[31:16]==16'h1000;
-  assign text_addr=addr[13:2];assign text_data=wdata[7:0];
+  assign text_addr=addr[13:2];assign text_data=wdata[11:0];
   assign text_write=text_access&&wstrb[0];
+  // glyph-cache RAM: 0x10020000..0x1003ffff, one 16-bit glyph row per word (word index = {slot[9:0],row[4:0]})
+  wire gram_access=valid&&!ready&&addr[31:17]==15'h0801;
+  assign g_addr=addr[16:2];assign g_data=wdata[15:0];assign g_write=gram_access&&wstrb[0];
 
   // ---- story memory in SDRAM (0x30000000 .. 0x30067fff), shared with the HPS loader ----
-  wire story_access=valid&&!ready&&addr[31:20]==12'h300&&(addr[19:18]==2'b00||addr[19:16]==4'hF); // 0..0x3ffff story, 0xf0000.. SDRAM test area
+  wire story_access=valid&&!ready&&addr[31:20]==12'h300&&(addr[19:18]==2'b00||addr[19:16]==4'hF||(addr[19]&&addr[19:16]!=4'hF)); // 0..0x3ffff story, 0x80000..0xeffff font file, 0xf0000.. SDRAM test area
   reg [4:0] sd_cap=5'd7;
   // The loader packs four bytes into one 32-bit SDRAM write (all lanes enabled). Byte-masked writes
   // (DQM) are deliberately avoided: they did not mask on real hardware.
-  reg ld_pend;reg [18:0] ld_addr;reg [31:0] ld_word;
-  reg [23:0] asm;reg ld_act_d,have_part;reg [18:0] last_addr;
+  reg ld_pend;reg [19:0] ld_addr;reg [31:0] ld_word;
+  reg [23:0] asm;reg ld_act_d,have_part;reg [19:0] last_addr;
   wire ld_fall=ld_act_d&&!load_active;
   assign load_wait=ld_pend|(load_active&&load_we&&load_addr[1:0]==2'd3)|(ld_fall&&have_part);
   wire sd_done,sd_ready;wire [31:0] story_data;
   wire sd_req=ld_pend|story_access;
-  wire [17:0] sd_waddr=ld_pend?{1'b0,ld_addr[18:2]}:addr[19:2];
+  wire [17:0] sd_waddr=ld_pend?ld_addr[19:2]:addr[19:2];
   wire [3:0]  sd_wstrb=ld_pend?4'b1111:wstrb;
   wire [31:0] sd_wdata=ld_pend?ld_word:wdata;
   sdram sdram0(.clk(clk),.reset(sdram_reset),.SDRAM_A(SDRAM_A),.SDRAM_BA(SDRAM_BA),.SDRAM_DQ(SDRAM_DQ),
@@ -133,7 +137,7 @@ module zork_soc #(parameter FAST_MUL=1) (input wire clk, reset,
     .buf_addr(addr[8:2]),.buf_we(io_buf?wstrb:4'b0),.buf_wdata(wdata),.buf_rdata(buf_rdata));
   reg [2:0] read_kind;reg [31:0] io_data;
   always @*begin
-    case(read_kind)0:rdata=ram_data;1:rdata={24'b0,text_read};3:rdata=story_data;4:rdata=buf_rdata;default:rdata=io_data;endcase
+    case(read_kind)0:rdata=ram_data;1:rdata={20'b0,text_read};3:rdata=story_data;4:rdata=buf_rdata;default:rdata=io_data;endcase
   end
   always @(posedge clk)begin
     ready<=0;
@@ -141,6 +145,7 @@ module zork_soc #(parameter FAST_MUL=1) (input wire clk, reset,
     else if(valid&&!ready)begin
       if(fast)begin end
       else if(text_access)begin ready<=1;read_kind<=1;end
+      else if(gram_access)begin ready<=1;read_kind<=2;end
       else if(story_access)begin read_kind<=3;if(sd_done&&!ld_pend)ready<=1;end
       else if(io_buf)begin ready<=1;read_kind<=4;end
       else begin
@@ -150,6 +155,7 @@ module zork_soc #(parameter FAST_MUL=1) (input wire clk, reset,
             52:begin io_data<={27'b0,sd_cap};if(|wstrb)sd_cap<=wdata[4:0];end
           16:io_data<={22'b0,pover,pvalid,pfront};
           28:io_data<=story_length;
+          56:io_data<=font_length;
           32:io_data<={24'b0,load_count};
           default:;
         endcase

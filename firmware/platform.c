@@ -10,6 +10,65 @@
 #define TEXT ((volatile uint32_t *)0x10000000U)
 #endif
 static unsigned row=1,column=0;
+#define GRAM ((volatile uint32_t *)0x10020000U)   /* glyph-cache RAM: one 16-bit glyph row per word, index (slot<<5)|row */
+#define FONT ((volatile uint32_t *)0x30080000U)   /* font file (tools/gen_font_file.py) loaded into SDRAM */
+/* Text-RAM cell: bit7 = inverse, bits 6:0 = g[6:0], bit8 = g[7], bits 11:9 = g[10:8] (11-bit glyph index g).
+ * g<256 = ROM glyph: 0..127 ASCII; 128..223 = U+00A0..U+00FF; 224..234 = oe, OE, quotes, dashes, ellipsis, bullet, euro
+ * (tools/gen_font_latin1.py). g = 0x400|slot = glyph-cache slot (1024 slots), filled on demand from the font file. */
+#define CSLOTS 1024
+static uint32_t slot_cp[CSLOTS];   /* code point held by each cache slot, 0 = free */
+static uint16_t slot_hint[256];    /* cp&255 -> slot+1 (verified against slot_cp) */
+static unsigned slot_next;
+static int font_state=-1;          /* -1 unknown, 0 absent/invalid, 1 usable */
+static unsigned slot_alloc(void) {
+  for(int pass=0;pass<2;pass++) {
+    for(unsigned k=0;k<CSLOTS;k++){unsigned s=(slot_next+k)%CSLOTS;if(!slot_cp[s]){slot_next=s+1;return s+1;}}
+    if(pass)break;
+    /* Full: free every slot that no on-screen cell references. */
+    uint8_t used[CSLOTS/8];for(unsigned i=0;i<CSLOTS/8;i++)used[i]=0;
+    for(unsigned i=0;i<2560;i++){
+      unsigned c=TEXT[i];
+      if(c&0x800){unsigned s=((c&127)|((c>>1)&128)|(((c>>9)&3)<<8));used[s>>3]|=1U<<(s&7);}
+    }
+    for(unsigned s=0;s<CSLOTS;s++)if(!(used[s>>3]&(1U<<(s&7))))slot_cp[s]=0;
+  }
+  return 0;
+}
+static unsigned cache_glyph(unsigned cp) {
+  if(cp>0xffffU||font_state==0)return 0;
+  if(font_state<0){
+    uint32_t len=REG(56);
+    font_state=(len>=32&&FONT[0]==0x544e465aU&&FONT[1]==1&&FONT[3]+4*FONT[2]<=len)?1:0;
+    if(!font_state)return 0;
+  }
+  unsigned h=slot_hint[cp&255];
+  if(h&&slot_cp[h-1]==cp)return 0x400|(h-1);
+  for(unsigned s=0;s<CSLOTS;s++)if(slot_cp[s]==cp){slot_hint[cp&255]=s+1;return 0x400|s;}
+  uint32_t n=FONT[2],io=FONT[3]/4,dof=FONT[4]/4;
+  unsigned lo=0,hi=n;
+  while(lo<hi){
+    unsigned mid=(lo+hi)/2;uint32_t v=FONT[io+mid]&0xffffffU;
+    if(v==cp){
+      unsigned s=slot_alloc();if(!s)return 0;s--;
+      for(unsigned k=0;k<11;k++){uint32_t w=FONT[dof+mid*11+k];GRAM[(s<<5)+2*k]=w&0xffff;GRAM[(s<<5)+2*k+1]=w>>16;}
+      slot_cp[s]=cp;slot_hint[cp&255]=s+1;return 0x400|s;
+    }
+    if(v<cp)lo=mid+1;else hi=mid;
+  }
+  return 0;
+}
+static unsigned glyph_cell(unsigned ch) {
+  unsigned g;
+  if(ch<128)g=ch;
+  else if(ch>=0xa0&&ch<=0xff)g=128+ch-0xa0;
+  else switch(ch){
+    case 0x152:g=224;break;case 0x153:g=225;break;case 0x2018:g=226;break;case 0x2019:g=227;break;
+    case 0x201c:g=228;break;case 0x201d:g=229;break;case 0x2013:g=230;break;case 0x2014:g=231;break;
+    case 0x2026:g=232;break;case 0x2022:g=233;break;case 0x20ac:g=234;break;
+    default:g=cache_glyph(ch);if(!g)g='?';
+  }
+  return (g&127)|((g&128)<<1)|((g>>8)<<9);
+}
 static uint8_t pending_keys[64],report_bytes[16];
 static unsigned pending_count,pending_read,report_length,report_state,report_rows,report_columns;
 static unsigned report_received;
@@ -66,7 +125,7 @@ void display_cell(unsigned r,unsigned c,int ch,unsigned inverse) {
   if(r>=32||c>79)return;
   if(display_row!=r||display_col!=c)display_move(r,c);
   if(display_inverse!=inverse){serial_string(inverse?"\033[7m":"\033[0m");display_inverse=inverse;}
-  if(width)TEXT[r*80+c]=(ch<128?ch:'?')|(inverse?128:0);
+  if(width)TEXT[r*80+c]=glyph_cell(ch)|(inverse?128:0);
   if(width==2&&c+1<80)TEXT[r*80+c+1]=' '|(inverse?128:0);
   uint8_t bytes[4];unsigned count=unicode_encode(ch,bytes);
   for(unsigned i=0;i<count;i++)REG(20)=bytes[i];

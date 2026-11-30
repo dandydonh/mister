@@ -2,7 +2,7 @@
 module tb;
   reg clk=0; always #10 clk=~clk;
   reg reset=1; initial #200 reset=0;
-  wire trap; wire [11:0] ta; wire [7:0] td,tr; wire tw;
+  wire trap; wire [11:0] ta; wire [8:0] td,tr; wire tw;
   reg load_active=0, load_we=0; reg [18:0] load_addr=0; reg [7:0] load_data=0;
   reg [31:0] story_length=0; reg [7:0] load_count=0;
   zork_soc soc(.clk(clk),.reset(reset),.key_push(1'b0),.key_data(8'd0),
