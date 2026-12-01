@@ -205,7 +205,7 @@ static void title_stop(void){if(title_capturing){title_line_end();title_capturin
 /* No banner marker (e.g. Madman opens straight into the story): name it from the header serial number if known, else
  * show "Release N / Serial S" so the bar is never just a generic placeholder. */
 static const struct {char serial[7];const char *name;} known_titles[]={
-  {"851218","Ballyhoo"},{"831005","Deadline"},{"860820","Enchanter"},{"830916","Infidel"},{"870506","The Lurking Horror"},{"870918","The Lurking Horror"},
+  {"851218","Ballyhoo"},{"831005","Deadline"},{"860820","Enchanter"},{"830916","Infidel"},{"870506","The Lurking Horror"},{"250121","Mars 2049 AD"},{"871119","Hitchhiker's Guide"},{"871221","Beyond Zork"},{"870602","Bureaucracy"},{"870722","Nord and Bert"},{"870918","The Lurking Horror"},
   {"260719","Madman"},{"861022","Moonmist"},{"851003","Planetfall"},{"851108","Sorcerer"},{"860904","Spellbreaker"},
   {"821021","Starcross"},{"870430","Stationfall"},{"841005","Suspect"},{"840521","Suspended"},{"840924","The Witness"},
   {"840726","Zork I"},{"840904","Zork II"},{"840727","Zork III"}};
@@ -321,6 +321,11 @@ static void tokenize(unsigned text,unsigned parse,unsigned dict,int skip_unknown
     unsigned p=parse+2+4*count++;if(!skip_unknown||found){ww(p,found);wb(p+2,len);wb(p+3,word-text);}
   }
   wb(parse+1,count);
+}
+/* V4/V5: the game owns every row except the reserved top one, which carries the story title (as the V3 bar does). */
+static void title_bar(void){
+  for(unsigned i=0;i<80;i++)status_put(i,' ');
+  const char *s=story_title();unsigned i=0;while(*s&&i<76)status_put(i++,*s++);
 }
 static void status(void) {
   console_story_flush();if(SCR)screen_flush();
@@ -453,7 +458,7 @@ void snd_test_next(void){
 void snd_test_stop(void){snd_stop();}
 static int read_line(unsigned text,unsigned parse,unsigned time,unsigned routine) {
   unsigned interval=routine?time*100:0;int aborted=0,click_done=0;
-  console_input_begin();title_stop();if(version==3)status();unsigned len=0,max=rb(text),escape=0,draft_length=0,recalled=0;
+  console_input_begin();title_stop();if(version==3)status();else if(display_bar)title_bar();unsigned len=0,max=rb(text),escape=0,draft_length=0,recalled=0;
   unsigned offset=V5P?2:1;
   if(V5P){max++;len=rb(text+1);if(len>=max)fatal("input preload length");}
   char draft[256];
@@ -645,8 +650,8 @@ static void restart(void) {
   dynamic_memory[1]=SCR?0xb0:(dynamic_memory[1]&~0x70); /* + sound effects available */ /* status available, split unavailable, variable pitch unavailable */
   dynamic_memory[17]&=~1; /* No transcript file backend. */
   reset_streams();snd_stop();
-  if(SCR){wb(30,6);wb(31,'A');wb(32,32);wb(33,80);if(V5P){ww(34,version==6?1280:80);ww(36,version==6?800:32);wb(38,version==6?25:1);wb(39,version==6?16:1);wb(44,2);wb(45,9);ww(50,0x0100);mouse_req=version==6&&(rb(17)&0x20)!=0;mouse_win=-1;platform_mouse_enable(mouse_req);wb(17,(rb(17)&~(mouse_req?0x48:0x68))|16|(version==6&&storage_pictures()?8:0));}}
-  title_restart();output_window=0;split_lines=0;stopped=0;undo_size=0;if(SCR){screen_reset();if(version==6){v6_nl_hook=nl_interrupt;v6_reset();}
+  if(SCR){wb(30,6);wb(31,'A');wb(32,32-((SCR&&version!=6)?1:0));wb(33,80);if(V5P){ww(34,version==6?1280:80);ww(36,version==6?800:31);wb(38,version==6?25:1);wb(39,version==6?16:1);wb(44,2);wb(45,9);ww(50,0x0100);mouse_req=version==6&&(rb(17)&0x20)!=0;mouse_win=-1;platform_mouse_enable(mouse_req);wb(17,(rb(17)&~(mouse_req?0x48:0x68))|16|(version==6&&storage_pictures()?8:0));}}
+  title_restart();output_window=0;split_lines=0;stopped=0;undo_size=0;display_bar=(SCR&&version!=6)?1:0;if(SCR){screen_reset();if(display_bar)title_bar();if(version==6){v6_nl_hook=nl_interrupt;v6_reset();}
   if(version==6)gfx_init();screen.pc_graphics=story(2)==0&&story(3)==57&&story(18)=='8'&&story(19)=='7'&&story(20)=='1'&&story(21)=='2'&&story(22)=='2'&&story(23)=='1'&&story(28)==0xc5&&story(29)==0xad;}
 }
 static uint16_t operand(unsigned type) { if(type==0)return fetchw();unsigned b=fetch();return type==2?variable(b,0):b; }

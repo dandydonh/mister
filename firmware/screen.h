@@ -32,6 +32,8 @@ void screen_cursor(unsigned row,unsigned col);
 void screen_erase(int window);
 void screen_erase_line(void);
 void screen_style(unsigned style);
+extern unsigned display_bar;   /* 1 when row 0 is reserved for the V4/V5 title bar (games then see 31 rows) */
+#define GAME_ROWS (32U-display_bar)
 void display_cell(unsigned row,unsigned col,int c,unsigned inverse);
 void display_scroll(unsigned top);
 void display_clear(unsigned first,unsigned last);

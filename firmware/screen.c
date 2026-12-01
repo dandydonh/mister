@@ -87,7 +87,7 @@ void screen_reset(void) {
 }
 void screen_split(unsigned lines) {
   if(screen_v6)return;
-  screen_flush();if(lines>31)lines=31;screen.split=lines;
+  screen_flush();if(lines>GAME_ROWS-1)lines=GAME_ROWS-1;screen.split=lines;
   if(screen.row[0]<lines)screen.row[0]=lines;
   if(screen.row[1]>=lines)screen.row[1]=0;
 }
@@ -99,7 +99,7 @@ void screen_window(unsigned window) {
 void screen_cursor(unsigned row,unsigned col) {
   if(screen_v6){v6_cursor(8,row,col);return;}
   if(!screen.window)return;
-  screen_flush();if(!row||!col||col>CONSOLE_COLUMNS||row>32)fatal("invalid cursor");
+  screen_flush();if(!row||!col||col>CONSOLE_COLUMNS||row>GAME_ROWS)fatal("invalid cursor");
   unsigned w=screen.window;
   if(w&&row>screen.split)screen_split(row);
   screen.row[w]=row-1;screen.col[w]=col-1;display_move(row-1,col-1);
@@ -113,7 +113,7 @@ static void screen_glyph(int c,unsigned width) {
     edit_lines++;
     col=0;r++;
     if(w){if(r>=screen.split)r=0;}
-    else if(r==32){display_scroll(screen.split);r=31;}
+    else if(r==GAME_ROWS){display_scroll(screen.split);r=GAME_ROWS-1;}
     display_move(r,col);
     if(!w&&!editing)console_page(screen.split);
     /* A space that only wraps is dropped (as Frotz does), so wrapped lines never start with a stray space. Typed input keeps it

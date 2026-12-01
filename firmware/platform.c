@@ -114,27 +114,30 @@ void status_flush(unsigned right_start){
   for(unsigned i=right_start;i<80;i++)REG(20)=status_line[i];
   serial_string("\0338");
 }
+/* V4/V5 reserve the top text row for a title bar: game row r is screen row r+display_bar. */
+unsigned display_bar;
 static unsigned display_row=99,display_col=99,display_inverse=99;
 static void serial_number(unsigned n) { if(n>=10)serial_number(n/10);REG(20)='0'+n%10; }
 void display_move(unsigned r,unsigned c) {
-  serial_string("\033[");serial_number(r+1);REG(20)=';';serial_number(c+1);REG(20)='H';
-  display_row=r;display_col=c;row=r;column=c;
+  serial_string("\033[");serial_number(r+1+display_bar);REG(20)=';';serial_number(c+1);REG(20)='H';
+  display_row=r;display_col=c;row=r+display_bar;column=c;
 }
 void display_cell(unsigned r,unsigned c,int ch,unsigned inverse) {
   unsigned width=unicode_columns(ch);
-  if(r>=32||c>79)return;
+  if(r+display_bar>=32||c>79)return;
   if(display_row!=r||display_col!=c)display_move(r,c);
   if(display_inverse!=inverse){serial_string(inverse?"\033[7m":"\033[0m");display_inverse=inverse;}
-  if(width)TEXT[r*80+c]=glyph_cell(ch)|(inverse?128:0);
-  if(width==2&&c+1<80)TEXT[r*80+c+1]=' '|(inverse?128:0);
+  if(width)TEXT[(r+display_bar)*80+c]=glyph_cell(ch)|(inverse?128:0);
+  if(width==2&&c+1<80)TEXT[(r+display_bar)*80+c+1]=' '|(inverse?128:0);
   uint8_t bytes[4];unsigned count=unicode_encode(ch,bytes);
   for(unsigned i=0;i<count;i++)REG(20)=bytes[i];
   display_col=c+width;column=c+width;
 }
 void display_clear(unsigned first,unsigned last) {
+  if(last>32-display_bar)last=32-display_bar;
   for(unsigned r=first;r<last;r++){
     display_move(r,0);serial_string("\033[0m\033[2K");
-    for(unsigned c=0;c<80;c++)TEXT[r*80+c]=' ';
+    for(unsigned c=0;c<80;c++)TEXT[(r+display_bar)*80+c]=' ';
   }
   display_inverse=0;display_row=display_col=99;
 }
@@ -156,11 +159,11 @@ void display_scroll_rect(unsigned top,unsigned left,unsigned height,unsigned wid
   display_row=display_col=99;
 }
 void display_scroll(unsigned top) {
-  for(unsigned i=top*80;i<2480;i++)TEXT[i]=TEXT[i+80];
+  for(unsigned i=(top+display_bar)*80;i<2480;i++)TEXT[i]=TEXT[i+80];
   for(unsigned i=2480;i<2560;i++)TEXT[i]=' ';
-  serial_string("\033[0m\033[");serial_number(top+1);serial_string(";32r\033[32;1H\r\n");
+  serial_string("\033[0m\033[");serial_number(top+1+display_bar);serial_string(";32r\033[32;1H\r\n");
   display_inverse=0;
-  display_row=31;display_col=0;row=31;column=0;
+  display_row=31-display_bar;display_col=0;row=31;column=0;
 }
 /* Only a complete cursor report is consumed. Arrow keys and ordinary input
  * survive a probe, and a delayed reply cannot become a game command. */
@@ -225,7 +228,7 @@ void console_more(void) {
 static void terminal_size(void) {
   /* MiSTer: fixed 80x32 text screen, no serial terminal to probe. */
   console_width(CONSOLE_COLUMNS);
-  console_page_height(32);
+  console_page_height(32-display_bar);
 }
 void console_input_begin(void) {
   screen_flush();console_story_flush();terminal_size();console_page_reset();
