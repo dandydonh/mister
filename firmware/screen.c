@@ -32,7 +32,7 @@ static void v6_sync(unsigned move) {
 /* All windows start as the full screen; window 0 is the buffered, scrolling, wrapping main text window. */
 void v6_reset(void) {
   for(unsigned i=0;i<8;i++){struct v6win *w=&v6w[i];for(unsigned k=0;k<18;k++)w->p[k]=0;
-    w->p[0]=w->p[1]=1;w->p[2]=800;w->p[3]=1280;w->p[4]=w->p[5]=1;w->p[11]=0x0209;w->p[12]=1;w->p[13]=(UH<<8)|UW;w->p[14]=i?0:15;}
+    w->wrap=1;w->p[0]=w->p[1]=1;w->p[2]=800;w->p[3]=1280;w->p[4]=w->p[5]=1;w->p[11]=0x0209;w->p[12]=1;w->p[13]=(UH<<8)|UW;w->p[14]=i?0:15;}
   v6cur=0;screen_v6=1;v6_sync(1);
 }
 void v6_select(void) { screen_flush();v6_sync(1); }
@@ -40,7 +40,23 @@ void v6_cursor(unsigned window,unsigned row,unsigned col) {
   screen_flush();struct v6win *w=window>7?CW():&v6w[window];
   if(!row)row=w->p[4];if(!col)col=w->p[5];
   if(col<=w->p[6]||col>(unsigned)(w->p[3]-w->p[7]))col=w->p[6]+1;
-  w->p[4]=row;w->p[5]=col;if(w==CW())v6_sync(1);
+  w->p[4]=row;w->p[5]=col;w->wrap=col;if(w==CW())v6_sync(1);
+}
+/* After a window is erased: text in cells not fully inside any window the game has positioned (title-screen text that ran under the border pictures) is stale. */
+void v6_trim_outside(void) {
+  unsigned minc=80,maxc=0,defined=0;
+  for(unsigned i=0;i<7;i++){const struct v6win *w=&v6w[i];
+    if((w->p[1]==1&&w->p[3]==1280)||w->p[3]<2*UW||w->p[2]<UH)continue;
+    unsigned l=(w->p[1]-1+UW-1)/UW,e=(w->p[1]-1+w->p[3])/UW;   /* first cell fully inside, end (exclusive) of the last fully inside */
+    if(e<=l)continue;defined=1;if(l<minc)minc=l;if(e-1>maxc)maxc=e-1;}
+  if(!defined)return;
+  if(minc>0)display_clear_rect(0,0,32,minc);
+  if(maxc<79){display_pull_in(maxc);display_clear_rect(0,maxc+1,32,79-maxc);}
+}
+void v6_cover(unsigned y,unsigned x,unsigned hu,unsigned wu) {
+  unsigned c0=(x-1+UW-1)/UW,c1=(x-1+wu)/UW,r0=(y-1+UH-1)/UH,r1=(y-1+hu)/UH;
+  if(c1>80)c1=80;if(r1>32)r1=32;if(c0>=c1||r0>=r1)return;
+  display_clear_rect(r0,c0,r1-r0,c1-c0);
 }
 /* scroll a window by whole text rows (>0 up) */
 void v6_scroll(unsigned window,int rows) {
@@ -72,11 +88,16 @@ static void v6_glyph(int c,unsigned width) {
   if(c==13)c='\n';
   if(c=='\n'||w->p[5]+UW*width-1>(unsigned)(w->p[3]-w->p[7])) {
     int nl=c=='\n'||(w->p[14]&1);
-    if(nl){edit_lines++;v6_newline(w);v6_sync(1);
+    if(nl){edit_lines++;v6_newline(w);
+      if(c=='\n')w->wrap=w->p[5];else if(w->wrap>w->p[5]&&w->wrap<=(unsigned)(w->p[3]-w->p[7]))w->p[5]=w->wrap;   /* wrapped line returns to where the line was positioned */
+      v6_sync(1);
       if(nl_pending&&v6_nl_hook&&!nl_busy){unsigned r=nl_pending;nl_pending=0;nl_busy=1;v6_nl_hook(r);nl_busy=0;v6_sync(1);}
       if(c=='\n'||(c==' '&&!editing))return;}
   }
-  if(w->p[4]>=1&&w->p[4]+UH-1<=w->p[2]&&w->p[5]>=1&&w->p[5]<=w->p[3])display_cell(cursor_row(w),cursor_col(w),c,screen.style&1);
+  if(w->p[4]>=1&&w->p[4]+UH-1<=w->p[2]&&w->p[5]>=1&&w->p[5]<=w->p[3]){unsigned col=cursor_col(w);
+    /* text positioned past the window's right edge (Shogun right-aligns its status numbers at the edge) lands in the last cell that fits, not over the border */
+    if(w->p[3]>=2*UW){unsigned last=(w->p[1]-1+w->p[3]-w->p[7])/UW;if(last&&col>=last)col=last-1;}
+    display_cell(cursor_row(w),col,c,screen.style&1);}
   w->p[5]+=UW*width;v6_sync(0);
 }
 void screen_reset(void) {
@@ -175,7 +196,7 @@ void screen_erase(int window) {
   screen_flush();
   if(screen_v6) {
     if(window==-1||window==-2){display_clear(0,32);gfx_clear_all();if(window==-1)for(unsigned i=0;i<8;i++)v6w[i].p[4]=v6w[i].p[5]=1;}
-    else if(window>=0&&window<=7){struct v6win *w=&v6w[window];unsigned t,l,r,c;win_cells(w,&t,&l,&r,&c);display_clear_rect(t,l,r,c);gfx_clear_units(w->p[0],w->p[1],w->p[2],w->p[3],window);w->p[4]=1;w->p[5]=w->p[6]+1;w->p[15]=0;}
+    else if(window>=0&&window<=7){struct v6win *w=&v6w[window];unsigned t,l,r,c;win_cells(w,&t,&l,&r,&c);display_clear_rect(t,l,r,c);gfx_clear_units(w->p[0],w->p[1],w->p[2],w->p[3],window);w->p[4]=1;w->p[5]=w->p[6]+1;w->wrap=w->p[5];w->p[15]=0;if(window<7)v6_trim_outside();}
     else fatal("invalid erase window");
     if(window==-1)CW()->p[4]=CW()->p[5]=1;
     v6_sync(1);return;

@@ -141,6 +141,17 @@ void display_clear(unsigned first,unsigned last) {
   }
   display_inverse=0;display_row=display_col=99;
 }
+/* Text runs past column 'last' (it would lie under a border picture): move the block of such rows left, as far as the overflow, when the space to its left is empty. */
+void display_pull_in(unsigned last) {
+  unsigned lo[32],hi[32],shift=0,start=80;
+  for(unsigned r=0;r<32;r++){lo[r]=80;hi[r]=0;
+    for(unsigned c=0;c<80;c++)if((TEXT[r*80+c]&~128U)!=' '){if(lo[r]==80)lo[r]=c;hi[r]=c;}
+    if(lo[r]<80&&hi[r]>last){if(hi[r]-last>shift)shift=hi[r]-last;if(lo[r]<start)start=lo[r];}}
+  if(!shift||start<shift)return;
+  for(unsigned r=0;r<32;r++)if(lo[r]<80&&lo[r]>=start){
+    for(unsigned c=lo[r];c<=hi[r];c++){TEXT[r*80+c-shift]=TEXT[r*80+c];TEXT[r*80+c]=' ';}}
+  display_row=display_col=99;
+}
 void display_clear_rect(unsigned top,unsigned left,unsigned height,unsigned width) {
   for(unsigned r=top;r<top+height&&r<32;r++)for(unsigned c=left;c<left+width&&c<80;c++)TEXT[r*80+c]=' ';
   display_row=display_col=99;

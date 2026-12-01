@@ -770,7 +770,7 @@ static void execute(void) {
     case 5:case 7:{ /* draw_picture / erase_picture: y,x are window-relative cells (0 = cursor position) */
       const struct v6win *w=V6W(0xFFFD);unsigned py=n>1?y:0,px=n>2?a[2]:0;
       if(!py)py=w->p[4];if(!px)px=w->p[5];
-      if(op==5)gfx_draw(x,w->p[0]-1+py,w->p[1]-1+px,v6cur,(w->p[14]&2)!=0);else gfx_erase_picture(x,w->p[0]-1+py,w->p[1]-1+px);
+      if(op==5){gfx_draw(x,w->p[0]-1+py,w->p[1]-1+px,v6cur,(w->p[14]&2)!=0);{unsigned pw,ph;if(storage_picture_size(x,&pw,&ph))v6_cover(w->p[0]-1+py,w->p[1]-1+px,ph*4,pw*4);}}else gfx_erase_picture(x,w->p[0]-1+py,w->p[1]-1+px);
       break;}
     case 20:v6_scroll(x,sy>=0?(sy+12)/25:-((-sy+12)/25));break; /* scroll_window: units -> whole text rows */
     case 6:{ /* picture_data: sizes in character cells (the 320x200 picture screen maps onto the 80x32 grid) */

@@ -31,8 +31,11 @@ static int ux(int u){return fdiv4(u-1);}
 #define MAXREC 40
 struct rec { uint16_t pic;int16_t y,x;uint8_t win,used;uint16_t w,h;int32_t off; };
 /* decoded pictures (final framebuffer indices, 0 = transparent) are kept so scrolling blits them instead of inflating the PNG again */
-#define POOL_MAX 14336U
-static uint8_t pool[POOL_MAX];static uint32_t pool_top;
+/* the pool lives in free SDRAM (story copy is 512 KB at +0, container at +0x100000): 0x30080000..0x300fffff. SDRAM writes must be whole words. */
+#define POOL_MAX 0x80000U
+#define pool ((volatile uint8_t *)0x30080000U)
+#define pool_w ((volatile uint32_t *)0x30080000U)
+static uint32_t pool_top;
 static struct rec recs[MAXREC];
 
 /* ---- inflate (RFC 1951), canonical-Huffman decode by counts ---- */
@@ -224,11 +227,11 @@ static void clear_native(int x0,int y0,int x1,int y1){   /* [x0,x1) x [y0,y1) */
   }
 }
 /* blit w x h indices (0 = transparent) at native (px,py), clipped to [cx0,cx1) x [cy0,cy1) */
-static void blit(const uint8_t *src,unsigned w,unsigned h,int px,int py,int cx0,int cy0,int cx1,int cy1){
+static void blit(const volatile uint8_t *src,unsigned w,unsigned h,int px,int py,int cx0,int cy0,int cx1,int cy1){
   if(cx0<0)cx0=0;if(cy0<0)cy0=0;if(cx1>FW)cx1=FW;if(cy1>FH)cy1=FH;
   for(unsigned y=0;y<h;y++){
     int fy=py+(int)y;if(fy<cy0||fy>=cy1)continue;
-    const uint8_t *row=src+(uint32_t)y*w;
+    const volatile uint8_t *row=src+(uint32_t)y*w;
     for(unsigned x=0;x<w;x++){
       int fx=px+(int)x;if(fx<cx0||fx>=cx1)continue;
       unsigned v=row[x];if(v)FB[fy*FW+fx]=v;
@@ -267,6 +270,7 @@ void gfx_clear_all(void){
   clear_native(0,0,FW,FH);
 }
 void gfx_draw(unsigned pic,int y,int x,unsigned win,int scrolls){
+  (void)scrolls;
   if(!active)return;
   unsigned w,h;if(!storage_picture_size(pic,&w,&h))return;
   if(!png_decode(pic))return;
@@ -277,9 +281,10 @@ void gfx_draw(unsigned pic,int y,int x,unsigned win,int scrolls){
   if(slot<MAXREC){
     struct rec *r=&recs[slot];r->used=1;r->pic=pic;r->y=y;r->x=x;r->win=win;r->w=png_w;r->h=png_h;r->off=-1;
     uint32_t n=(uint32_t)png_w*png_h;
-    if(scrolls&&pool_top+n<=POOL_MAX){
-      uint8_t *dst=pool+pool_top;
-      for(unsigned yy=0;yy<png_h;yy++)for(unsigned xx=0;xx<png_w;xx++)dst[yy*png_w+xx]=lut[png_pixel(xx,yy)];
+    if(pool_top+n<=POOL_MAX){   /* always pooled now (512 KB): any picture may be redrawn when text scrolls */
+      volatile uint32_t *dst=pool_w+(pool_top>>2);uint32_t acc=0;unsigned k=0;
+      for(unsigned yy=0;yy<png_h;yy++)for(unsigned xx=0;xx<png_w;xx++){acc|=(uint32_t)lut[png_pixel(xx,yy)]<<(8*k);if(++k==4){*dst++=acc;acc=0;k=0;}}
+      if(k)*dst=acc;
       r->off=pool_top;pool_top+=(n+3)&~3U;
     }
   }
