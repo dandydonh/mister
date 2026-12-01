@@ -5,6 +5,8 @@ module text_video(input wire clk, input wire cpu_clk,
  input wire [11:0] cpu_addr,input wire [11:0] cpu_data,input wire cpu_write,
  output reg [11:0] cpu_read,
  input wire [14:0] g_addr,input wire [15:0] g_data,input wire g_write,   // glyph-cache RAM write port (CPU clock)
+ input wire gfx_en,input wire [13:0] gfx_addr,input wire [31:0] gfx_wdata,input wire [3:0] gfx_we,   // graphics plane (CPU clock): 320x200 x 8bpp, 4 pixels per word
+ input wire [7:0] pal_addr,input wire [23:0] pal_data,input wire pal_we,                                  // graphics palette write port (CPU clock), index 0 = transparent
  output wire ce_pix,output reg hblank,hsync,vblank,vsync,output reg [7:0] r,g,b);
   assign ce_pix=1'b1;
   // text cell: bit7 = inverse, bits 6:0 = glyph[6:0], bit8 = glyph[7] (Latin-1 / typographic half of the 256-glyph font)
@@ -20,6 +22,20 @@ module text_video(input wire clk, input wire cpu_clk,
     cpu_read<=text[cpu_addr];
     if(g_write)gram[g_addr]<=g_data;
   end
+  // ---- graphics plane: 320x200, 8 bpp, 16000 words in four byte lanes, scaled 4x horizontally and 3.52x vertically (25/88 native rows per line) ----
+  (* ramstyle = "M10K" *) reg [7:0] fb0[0:15999];
+  (* ramstyle = "M10K" *) reg [7:0] fb1[0:15999];
+  (* ramstyle = "M10K" *) reg [7:0] fb2[0:15999];
+  (* ramstyle = "M10K" *) reg [7:0] fb3[0:15999];
+  (* ramstyle = "M10K" *) reg [23:0] pal[0:255];
+  always @(posedge cpu_clk)begin
+    if(gfx_we[0])fb0[gfx_addr]<=gfx_wdata[7:0];
+    if(gfx_we[1])fb1[gfx_addr]<=gfx_wdata[15:8];
+    if(gfx_we[2])fb2[gfx_addr]<=gfx_wdata[23:16];
+    if(gfx_we[3])fb3[gfx_addr]<=gfx_wdata[31:24];
+    if(pal_we)pal[pal_addr]<=pal_data;
+  end
+  reg [1:0] gen_s=0;always @(posedge clk)gen_s<={gen_s[0],gfx_en};   // quasi-static control bit
   reg [10:0] hc=0;reg [9:0] vc=0;
   always @(posedge clk)begin
     if(hc==1349)begin hc<=0;vc<=(vc==739)?10'd0:vc+1'b1;end
@@ -27,6 +43,13 @@ module text_video(input wire clk, input wire cpu_clk,
   end
   // Text row / pixel-row counters (22 is not a power of two): advance at the end of every line while in the text area.
   reg [4:0] trow=0,prow=0;
+  reg [7:0] gy=0;reg [6:0] ya=0;reg [13:0] gbase=0;   // native row, Bresenham remainder (0..87), word address of the row
+  always @(posedge clk) if(hc==1349)begin
+    if(vc==739)begin gy<=0;ya<=0;gbase<=0;end
+    else if(vc<703)begin
+      if(ya+7'd25>=7'd88)begin ya<=ya+7'd25-7'd88;gy<=gy+1'b1;gbase<=gbase+14'd80;end else ya<=ya+7'd25;
+    end
+  end
   always @(posedge clk) if(hc==1349)begin
     if(vc==739)begin trow<=0;prow<=0;end
     else if(prow==21)begin prow<=0;trow<=trow+1'b1;end
@@ -40,6 +63,12 @@ module text_video(input wire clk, input wire cpu_clk,
   reg [11:0] character;reg [15:0] glyph_rom,glyph_rom3,glyph_ram;reg sel2,sel3;reg [4:0] row1;reg [3:0] bit1,bit2,bit3;reg inv2,inv3;
   reg [14:0] gaddr;
   reg act1,act2,act3,hb1,hb2,hb3,vb1,vb2,vb3,hs1,hs2,hs3,vs1,vs2,vs3;
+  // graphics pipeline: faddr (stage 1 reg) -> RAM word (stage 2) -> pixel index register (stage 3) -> palette RAM output (stage 4)
+  reg [13:0] faddr;reg [31:0] fword;reg [7:0] gidx;reg [23:0] pal_q;reg gnz4;
+  reg [15:0] glyph_ram4,glyph_rom4;reg sel4,inv4;reg [3:0] bit4;reg act4,hb4,vb4,hs4,vs4;
+  always @(posedge clk) fword<={fb3[faddr],fb2[faddr],fb1[faddr],fb0[faddr]};
+  always @(posedge clk) pal_q<=pal[gidx];
+  wire gl4=(((sel4?glyph_ram4:glyph_rom4)>>(15-bit4))&1'b1);
   // Glyph-cache read: Quartus only maps the RAM to M10K when its read address comes from a plain register (not straight
   // from another RAM's output register), so gaddr is an extra stage and the ROM/flag path is delayed to match.
   always @(posedge clk) glyph_ram<=gram[gaddr];
@@ -51,8 +80,16 @@ module text_video(input wire clk, input wire cpu_clk,
     sel2<=character[11];inv2<=character[7];bit2<=bit1;act2<=act1;hb2<=hb1;vb2<=vb1;hs2<=hs1;vs2<=vs1;
     // stage 3: cache glyph row bits arrive (glyph_ram); delay the ROM word and flags to line up
     glyph_rom3<=glyph_rom;sel3<=sel2;inv3<=inv2;bit3<=bit2;act3<=act2;hb3<=hb2;vb3<=vb2;hs3<=hs2;vs3<=vs2;
-    // stage 4: pixel
-    {r,g,b}<=act3?((((sel3?glyph_ram:glyph_rom3)>>(15-bit3))&1'b1)^inv3?24'h28cc28:24'h000800):24'h000800;
-    hblank<=hb3;vblank<=vb3;hsync<=hs3;vsync<=vs3;
+    faddr<=gbase+hc[10:4];
+    // stage 3 -> 4: graphics pixel index select, palette read (pal_q), text path delayed one stage
+    case(bit2[3:2])2'd0:gidx<=fword[7:0];2'd1:gidx<=fword[15:8];2'd2:gidx<=fword[23:16];default:gidx<=fword[31:24];endcase
+    glyph_rom4<=glyph_rom3;glyph_ram4<=glyph_ram;sel4<=sel3;inv4<=inv3;bit4<=bit3;act4<=act3;hb4<=hb3;vb4<=vb3;hs4<=hs3;vs4<=vs3;
+    // stage 5: pixel. glyph pixel = text colour; inverse cell is opaque; otherwise a non-zero graphics index shows its palette colour
+    gnz4<=(gidx!=8'd0)&&gen_s[1];
+    // inverse cell: glyph pixels dark; the rest is the picture where there is one (status text over the banner), else the solid green block
+    {r,g,b}<=!act4?24'h000800:
+      inv4?(gl4?24'h000800:(gnz4?pal_q:24'h28cc28)):
+           (gl4?24'h28cc28:(gnz4?pal_q:24'h000800));
+    hblank<=hb4;vblank<=vb4;hsync<=hs4;vsync<=vs4;
   end
 endmodule

@@ -4,7 +4,7 @@ module tb2;
   reg clk=0; always #10 clk=~clk;
   reg reset=1;
   wire trap; wire [11:0] ta; wire [11:0] td,tr; wire tw; wire [14:0] tga; wire [15:0] tgd; wire tgw;
-  reg load_active=0, load_we=0; reg [19:0] load_addr=0; reg [7:0] load_data=0;
+  reg load_active=0, load_we=0; reg [21:0] load_addr=0; reg [7:0] load_data=0;
   reg [31:0] story_length=0; reg [7:0] load_count=0; reg [31:0] font_length=0;
   wire [12:0] sa; wire [1:0] sba; wire [15:0] sdq; wire sdqml,sdqmh,sncs,sncas,snras,snwe,scke; wire load_wait;
   sdram_model sdm(.clk(clk),.cke(scke),.ncs(sncs),.nras(snras),.ncas(sncas),.nwe(snwe),.a(sa),.ba(sba),.dq(sdq),.dqml(sdqml),.dqmh(sdqmh));
@@ -25,16 +25,16 @@ module tb2;
   wire ce,hb,hs,vb,vs; wire [7:0] r,g,b;
   text_video v(.clk(clk),.cpu_clk(clk),.cpu_addr(ta),.cpu_data(td),.cpu_write(tw),.cpu_read(tr),.g_addr(tga),.g_data(tgd),.g_write(tgw),
     .ce_pix(ce),.hblank(hb),.hsync(hs),.vblank(vb),.vsync(vs),.r(r),.g(g),.b(b));
-  reg [7:0] story[0:262143]; reg [7:0] fnt[0:524287]; integer len,flen,i; reg [1023:0] fname,ffname; integer runms;
+  reg [7:0] story[0:1048575]; reg [7:0] fnt[0:524287]; integer len,flen,i; reg [1023:0] fname,ffname; integer runms;
   task load_font; begin
     reset<=1; load_active=1;
-    for(i=0;i<flen;i=i+1) begin @(posedge clk); while(load_wait) @(posedge clk); load_addr<=20'h80000+i; load_data<=fnt[i]; load_we<=1; @(posedge clk); load_we<=0; end
+    for(i=0;i<flen;i=i+1) begin @(posedge clk); while(load_wait) @(posedge clk); load_addr<=22'h300000+i; load_data<=fnt[i]; load_we<=1; @(posedge clk); load_we<=0; end
     @(posedge clk); while(load_wait) @(posedge clk);
     font_length<=flen; @(posedge clk); load_active<=0; repeat(10) @(posedge clk);
   end endtask
   task load_story; begin
     reset<=1; load_active=1;
-    for(i=0;i<len;i=i+1) begin @(posedge clk); while(load_wait) @(posedge clk); load_addr<=i; load_data<=story[i]; load_we<=1; @(posedge clk); load_we<=0; end
+    for(i=0;i<len;i=i+1) begin @(posedge clk); while(load_wait) @(posedge clk); load_addr<=22'h100000+i; load_data<=story[i]; load_we<=1; @(posedge clk); load_we<=0; end
     @(posedge clk); while(load_wait) @(posedge clk);
     story_length<=len;
     @(posedge clk); img_size<=hps.size_blocks*512; img_readonly<=0; img_mounted<=1; @(posedge clk); img_mounted<=0;

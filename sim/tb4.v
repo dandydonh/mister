@@ -6,7 +6,7 @@ module tb2;
   reg clk=0; always #10 clk=~clk;
   reg reset=1;
   wire trap; wire [11:0] ta; wire [11:0] td,tr; wire [14:0] tga; wire [15:0] tgd; wire tgw; wire tw;
-  reg load_active=0, load_we=0; reg [19:0] load_addr=0; reg [7:0] load_data=0;
+  reg load_active=0, load_we=0; reg [21:0] load_addr=0; reg [7:0] load_data=0;
   reg [31:0] story_length=0; reg [7:0] load_count=0;
   wire [12:0] sa; wire [1:0] sba; wire [15:0] sdq; wire sdqml,sdqmh,sncs,sncas,snras,snwe,scke; wire load_wait;
   sdram_model sdm(.clk(clk),.cke(scke),.ncs(sncs),.nras(snras),.ncas(sncas),.nwe(snwe),.a(sa),.ba(sba),.dq(sdq),.dqml(sdqml),.dqmh(sdqmh));
@@ -67,7 +67,7 @@ module tb2;
       else begin $display("BENCH cmd%0d latency_us=%0d (Enter press to input idle)",ncmd,($time-t_enter)/1000); enter_done<=0; prof; end
     end
   end
-  reg [7:0] story[0:262143]; integer len, i,row,col; reg [7:0] ch; reg [1023:0] fname, dname;
+  reg [7:0] story[0:1048575]; integer len, i,row,col; reg [7:0] ch; reg [1023:0] fname, dname;
   task dump; begin
     for(row=0;row<32;row=row+1) begin
       for(col=0;col<80;col=col+1) begin ch=v.text[row*80+col]; $write("%c",(ch&127)<32?8'h20:(ch&127)); end
@@ -96,7 +96,7 @@ module tb2;
   task waitp; input integer ms; integer k; begin k=0; while(!prompt_seen && k<ms*10) begin #100000; k=k+1; end #(settle*1000000); end endtask
   task load_story; begin
     reset<=1; load_active=1;
-    for(i=0;i<len;i=i+1) begin @(posedge clk); while(load_wait) @(posedge clk); load_addr<=i; load_data<=story[i]; load_we<=1; @(posedge clk); load_we<=0; end
+    for(i=0;i<len;i=i+1) begin @(posedge clk); while(load_wait) @(posedge clk); load_addr<=22'h100000+i; load_data<=story[i]; load_we<=1; @(posedge clk); load_we<=0; end
     @(posedge clk); while(load_wait) @(posedge clk);
     story_length<=len;
     // Main mounts the save file before ending the download

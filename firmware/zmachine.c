@@ -2,11 +2,14 @@
 #include "platform.h"
 #include "storage.h"
 #include "screen.h"
+#include "gfx.h"
 #include "unicode.h"
 #include "fastcopy.h"
 #define STACK_MAX 2048
 #define FRAME_MAX 96
-#define SAVE_MAGIC (version==5?0x36564d5aU:STORAGE_SAVE_MAGIC)
+#define V5P (version>=5) /* V5, V6: header extension, custom alphabet, aread/EXT opcodes, stored read result */
+#define SCR (version>=4) /* V4 and V5 share the windowed screen model, V4+ object/property/dictionary layout */
+#define SAVE_MAGIC (SCR?0x36564d5aU:STORAGE_SAVE_MAGIC)
 struct frame { uint32_t pc; uint16_t base; uint8_t result, pad; uint16_t locals[15]; };
 struct machine {
   uint32_t pc, random;
@@ -30,7 +33,7 @@ static uint8_t story_image[Z_STORY_MAX], dynamic_memory[65536];
 #else
 /* Pristine image retained for restart/verify; mutable image in a separate region. */
 #define story_image ((volatile uint8_t *)0x30000000U)
-#define dynamic_memory ((volatile uint8_t *)0x30040000U)
+#define dynamic_memory ((volatile uint8_t *)0x31000000U)
 #endif
 /* PERF: sector scratch in firmware block RAM (was SDRAM 0x30064000). */
 static uint8_t sector_buf[512] __attribute__((aligned(4)));
@@ -41,13 +44,14 @@ static unsigned undo_size;
 #ifdef HOST
 static uint8_t undo_image[STORAGE_BANK_BYTES];
 #else
-#define undo_image ((volatile uint8_t *)0x30050000U)
+#define undo_image ((volatile uint8_t *)0x31010000U)
 #endif
-static uint32_t packed(unsigned p) { return (version==5?4U:2U)*p; }
+static void nl_interrupt(unsigned routine);
+static uint32_t packed(unsigned p) { return (SCR?4U:2U)*p; }
 static const char alphabet[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ \n0123456789.,!?_#'\"/\\-:()";
-static void ui_put(int c) { if(version==5)screen_put(c);else console_put(c); }
+static void ui_put(int c) { if(SCR)screen_put(c);else console_put(c); }
 static void say(const char *s) { while (*s) ui_put(*s++); }
-void fatal(const char *s) { console_story_flush();if(version==5)screen_flush();say("\nCORE ERROR: "); say(s); say("\n"); stopped=1;
+void fatal(const char *s) { console_story_flush();if(SCR)screen_flush();say("\nCORE ERROR: "); say(s); say("\n"); stopped=1;
 #ifdef HOST
   extern void exit(int); exit(2);
 #else
@@ -67,6 +71,10 @@ static void wb(uint32_t a,uint16_t v) {
   dynamic_memory[a]=(uint8_t)v;
 }
 static void ww(uint32_t a,uint16_t v) { wb(a,v>>8);wb(a+1,v); }
+/* V6 packed addresses: routines add 8*header[0x28], strings add 8*header[0x2A]. */
+static uint32_t routine_off,string_off;
+static uint32_t packed_r(unsigned p) { return packed(p)+routine_off; }
+static uint32_t packed_s(unsigned p) { return packed(p)+string_off; }
 static uint8_t fetch(void) { return rb(vm.pc++); }
 static uint16_t fetchw(void) { uint16_t v=fetch();return (v<<8)|fetch(); }
 static void push(uint16_t v) { if(vm.sp==STACK_MAX) fatal("stack overflow");vm.stack[vm.sp++]=v; }
@@ -82,10 +90,11 @@ static void setvar(unsigned n,uint16_t v,int indirect) {
   else ww(globals+2*(n-16),v);
 }
 static void store(uint16_t v) { setvar(fetch(),v,0); }
+static unsigned timer_result;
 static void ret(uint16_t v) {
   if(!vm.depth) { stopped=1;return; }
   struct frame *f=&vm.frames[vm.depth];
-  vm.sp=f->base;vm.pc=f->pc;unsigned dest=f->result,discard=f->pad&128;vm.depth--;if(!discard)setvar(dest,v,0);
+  vm.sp=f->base;vm.pc=f->pc;unsigned dest=f->result,discard=f->pad&128;if(f->pad&64){timer_result=v;discard=128;}vm.depth--;if(!discard)setvar(dest,v,0);
 }
 static void branch(int condition) {
   unsigned b=fetch();int offset=b&63;
@@ -94,11 +103,11 @@ static void branch(int condition) {
 }
 static uint32_t obj(unsigned n) {
   if(!n||(version==3&&n>255))fatal("object number");
-  uint32_t at=objects+(version==5?126U:62U)+(version==5?14U:9U)*(n-1);
-  if(at+(version==5?14U:9U)>dynamic_size)fatal("object outside dynamic memory");return at;
+  uint32_t at=objects+(SCR?126U:62U)+(SCR?14U:9U)*(n-1);
+  if(at+(SCR?14U:9U)>dynamic_size)fatal("object outside dynamic memory");return at;
 }
-static unsigned relation(unsigned n,unsigned field) { if(!n)return 0;uint32_t at=obj(n)+(version==5?6+2*field:4+field);return version==5?rw(at):rb(at); }
-static void set_relation(unsigned n,unsigned field,unsigned value) { uint32_t at=obj(n)+(version==5?6+2*field:4+field);if(version==5)ww(at,value);else wb(at,value); }
+static unsigned relation(unsigned n,unsigned field) { if(!n)return 0;uint32_t at=obj(n)+(SCR?6+2*field:4+field);return SCR?rw(at):rb(at); }
+static void set_relation(unsigned n,unsigned field,unsigned value) { uint32_t at=obj(n)+(SCR?6+2*field:4+field);if(SCR)ww(at,value);else wb(at,value); }
 static unsigned parent(unsigned n) { return relation(n,0); }
 static unsigned sibling(unsigned n) { return relation(n,1); }
 static unsigned child(unsigned n) { return relation(n,2); }
@@ -109,10 +118,10 @@ static void remove_obj(unsigned n) {
   else { while(c&&sibling(c)!=n)c=sibling(c);if(!c)fatal("broken object tree");set_relation(c,1,sibling(n)); }
   set_relation(n,0,0);set_relation(n,1,0);
 }
-static uint32_t prop_table(unsigned n) { return rw(obj(n)+(version==5?12:7)); }
+static uint32_t prop_table(unsigned n) { return rw(obj(n)+(SCR?12:7)); }
 static uint32_t prop_start(unsigned n) { uint32_t a=prop_table(n);return a+1+2*rb(a); }
-static unsigned prop_number(uint32_t p) { return rb(p)&(version==5?63:31); }
-static unsigned prop_header(uint32_t p) { return version==5&&(rb(p)&128)?2:1; }
+static unsigned prop_number(uint32_t p) { return rb(p)&(SCR?63:31); }
+static unsigned prop_header(uint32_t p) { return SCR&&(rb(p)&128)?2:1; }
 static unsigned prop_length(uint32_t p) { if(version==3)return 1+(rb(p)>>5);if(rb(p)&128){unsigned n=rb(p+1)&63;return n?n:64;}return rb(p)&64?2:1; }
 static uint32_t prop_next(uint32_t p) { return p+prop_header(p)+prop_length(p); }
 static uint32_t prop_find(unsigned n,unsigned p) {
@@ -133,7 +142,7 @@ static const uint16_t default_unicode[]={
 };
 /* Read the live story table: it may reside in mutable dynamic memory. */
 static unsigned unicode_table(unsigned *count) {
-  unsigned extension=version==5?rw(54):0,table=0;
+  unsigned extension=V5P?rw(54):0,table=0;
   if(extension) {
     if(extension+2>storage_story_size())fatal("Unicode header extension");
     if(rw(extension)>=3) {
@@ -217,7 +226,7 @@ static const char *story_title(void){
 static void screen_unicode(unsigned c) {
   if(!streams.screen||!c)return;
   if(!output_window)title_feed(c);
-  if(version==5)screen_unicode_put(c);
+  if(SCR)screen_unicode_put(c);
   else if(!output_window)console_story_put(c);
 }
 static void zout(int c) {
@@ -227,7 +236,7 @@ static void zout(int c) {
     uint32_t at=(uint32_t)streams.table[i]+2+streams.length[i];
     if(at>=dynamic_size)fatal("memory stream outside dynamic memory");
     wb(at,c=='\n'?13:c);streams.length[i]++;
-  } else if(version==5&&screen.pc_graphics&&(c==24||c==25||(c>=179&&c<=218))) {
+  } else if(SCR&&screen.pc_graphics&&(c==24||c==25||(c>=179&&c<=218))) {
     if(streams.screen)screen_put(c);
   } else screen_unicode(zscii_unicode(c));
 }
@@ -238,7 +247,7 @@ static void unicode_out(unsigned c) {
 }
 static void output_stream(int16_t number,unsigned table,unsigned operands) {
   /* Flush at the selection boundary, before changing the screen route. */
-  console_story_flush();if(version==5)screen_flush();
+  console_story_flush();if(SCR)screen_flush();
   switch(number) {
     case 1:streams.screen=1;break;
     case -1:streams.screen=0;break;
@@ -272,7 +281,7 @@ static uint32_t ztext(uint32_t a,unsigned depth) {
       else if(z<4)abbrev=z;
       else if(z<6)shift=z-3;
       else if(shift==2&&z==6)escape=1;
-      else { zout(version==5&&rw(52)?rb(rw(52)+shift*26+z-6):alphabet[shift*26+z-6]);shift=0; }
+      else { zout(V5P&&rw(52)?rb(rw(52)+shift*26+z-6):alphabet[shift*26+z-6]);shift=0; }
     }
     if(w&0x8000)return a;
   }
@@ -282,10 +291,10 @@ static void number(int16_t n) {
   if(n<0)zout('-');do{b[len++]='0'+v%10;v/=10;}while(v);while(len)zout(b[--len]);
 }
 static void encode_word(uint32_t a,unsigned len,uint8_t *encoded) {
-  unsigned z[9],count=0,limit=version==5?9:6;
+  unsigned z[9],count=0,limit=SCR?9:6;
   for(unsigned i=0;i<len&&count<limit;i++) {
     int c=rb(a+i);unsigned index=78;
-    for(unsigned j=0;j<78;j++)if((version==5&&rw(52)?rb(rw(52)+j):alphabet[j])==c){index=j;break;}
+    for(unsigned j=0;j<78;j++)if((V5P&&rw(52)?rb(rw(52)+j):alphabet[j])==c){index=j;break;}
     if(index<26)z[count++]=index+6;
     else if(index<78){z[count++]=index<52?4:5;if(count<limit)z[count++]=index%26+6;}
     else {z[count++]=5;if(count<limit)z[count++]=6;if(count<limit)z[count++]=c>>5;if(count<limit)z[count++]=c&31;}
@@ -296,13 +305,13 @@ static void encode_word(uint32_t a,unsigned len,uint8_t *encoded) {
 static int separator(int c,unsigned dict) { for(unsigned i=0;i<rb(dict);i++)if(rb(dict+1+i)==c)return 1;return 0; }
 static void tokenize(unsigned text,unsigned parse,unsigned dict,int skip_unknown) {
   if(!parse)return;
-  unsigned offset=version==5?2:1,a=text+offset,count=0,limit=rb(parse),end=version==5?a+rb(text+1):0;
+  unsigned offset=V5P?2:1,a=text+offset,count=0,limit=rb(parse),end=V5P?a+rb(text+1):0;
   unsigned d=dict+1+rb(dict),entrylen=rb(d),start=d+3;int entries=(int16_t)rw(d+1),sorted=entries>=0;if(entries<0)entries=-entries;
-  unsigned keylen=version==5?6:4;
-  while((version==5?a<end:rb(a)!=0)&&count<limit) {
+  unsigned keylen=SCR?6:4;
+  while((V5P?a<end:rb(a)!=0)&&count<limit) {
     if(rb(a)==' '){a++;continue;}
     unsigned word=a;int sep=separator(rb(a++),dict);
-    if(!sep)while((version==5?a<end:rb(a)!=0)&&rb(a)!=' '&&!separator(rb(a),dict))a++;
+    if(!sep)while((V5P?a<end:rb(a)!=0)&&rb(a)!=' '&&!separator(rb(a),dict))a++;
     unsigned len=a-word;uint8_t key[6];encode_word(word,len,key);
     int lo=0,hi=entries-1;unsigned found=0;
     while(lo<=hi){int mid=sorted?(lo+hi)/2:lo;unsigned at=start+mid*entrylen;int cmp=0;
@@ -314,7 +323,7 @@ static void tokenize(unsigned text,unsigned parse,unsigned dict,int skip_unknown
   wb(parse+1,count);
 }
 static void status(void) {
-  console_story_flush();if(version==5)screen_flush();
+  console_story_flush();if(SCR)screen_flush();
   /* V3 status is separate from the scrolling transcript. */
   for(unsigned i=0;i<80;i++)status_put(i,' ');
   const char *s=story_title();unsigned i=0;
@@ -342,11 +351,11 @@ static unsigned last_length;
 static void input_echo(int c) {
   if(streams.screen&&!streams.depth){
     unsigned u=c==8?8:zscii_unicode((uint8_t)c);
-    if(version==5)screen_unicode_put(u);else console_put(u);
+    if(SCR)screen_unicode_put(u);else console_put(u);
   }
 }
 static void clear_story_input(void) {
-  if(streams.screen&&!streams.depth){if(version==5)screen_edit_clear();else console_edit_clear();}
+  if(streams.screen&&!streams.depth){if(SCR)screen_edit_clear();else console_edit_clear();}
 }
 /* Decode complete UTF-8 input events without leaking malformed continuations
  * into ZSCII buffers. Preserve a following ASCII key/Enter on resynchronizing. */
@@ -373,16 +382,40 @@ static int unicode_key(void) {
 static void erase_input(unsigned len) {
   while(len--){ui_put(8);ui_put(' ');ui_put(8);}
 }
-static void read_line(unsigned text,unsigned parse) {
+static void execute(void);
+static void call(uint16_t *args,unsigned count,int discard);
+/* Single call site of execute(): keeps it inlined here (firmware RAM is tight). */
+__attribute__((noinline)) static void run_until(int depth) { while(!stopped&&(depth<0||(int)vm.depth>depth))execute(); }
+/* Run a story timer routine to completion (nested); returns its result. */
+__attribute__((noinline)) static unsigned run_timer(unsigned routine) {
+  unsigned depth=vm.depth;uint16_t args[1]={routine};
+  call(args,1,1);if(vm.depth==depth)return 0;
+  vm.frames[vm.depth].pad|=64;timer_result=0;
+  run_until(depth);
+  screen_flush();return timer_result;
+}
+static int read_line(unsigned text,unsigned parse,unsigned time,unsigned routine) {
+  unsigned interval=routine?time*100:0;int aborted=0;
   console_input_begin();title_stop();if(version==3)status();unsigned len=0,max=rb(text),escape=0,draft_length=0,recalled=0;
-  unsigned offset=version==5?2:1;
-  if(version==5){max++;len=rb(text+1);if(len>=max)fatal("input preload length");}
+  unsigned offset=V5P?2:1;
+  if(V5P){max++;len=rb(text+1);if(len>=max)fatal("input preload length");}
   char draft[256];
   if(version==3&&max>120)max=120;
   unsigned initial_cells=0;
   for(unsigned i=0;i<len;i++)initial_cells+=unicode_columns(zscii_unicode(rb(text+offset+i)));
-  if(version==5)screen_edit_begin(initial_cells);else console_edit_begin(initial_cells);
-  while(1) { int c=unicode_key();
+  if(SCR)screen_edit_begin(initial_cells);else console_edit_begin(initial_cells);
+  while(1) {
+    if(interval)console_key_deadline(1,platform_ms()+interval);else console_key_deadline(0,0);
+    int c=unicode_key();
+    if(c==KEY_TIMEOUT){
+      console_key_deadline(0,0);screen_flush();
+      unsigned r0=screen.row[screen.window],c0=screen.col[screen.window];
+      if(run_timer(routine)){aborted=1;break;}
+      if(screen.row[screen.window]!=r0||screen.col[screen.window]!=c0){ /* routine printed: redraw the input line */
+        screen_edit_begin(0);for(unsigned i=0;i<len;i++)input_echo(rb(text+offset+i));
+      }
+      continue;
+    }
     // Decode terminal CSI and SS3 keys, consuming unsupported sequences whole.
     if(escape==1){escape=(c=='['||c=='O')?2:0;continue;}
     if(escape==2){
@@ -407,14 +440,17 @@ static void read_line(unsigned text,unsigned parse) {
     unsigned z=unicode_zscii(unicode_lower(c));if(!z)z=unicode_zscii(c);
     if(z&&len+1<max&&(len||unicode_columns(c))){wb(text+offset+len++,z);input_echo(z);}
   }
+  console_key_deadline(0,0);
+  if(aborted){screen_edit_end();wb(text+1,len);return 0;}
   if(len){last_length=len;for(unsigned i=0;i<len;i++)last_command[i]=rb(text+offset+i);}
-  if(version==5)screen_edit_end();else console_edit_end();
-  input_echo('\n');if(version==5)wb(text+1,len);else wb(text+offset+len,0);tokenize(text,parse,dictionary,0);
+  if(SCR)screen_edit_end();else console_edit_end();
+  input_echo('\n');if(V5P)wb(text+1,len);else wb(text+offset+len,0);tokenize(text,parse,dictionary,0);
+  return 13;
 }
 static uint32_t get32(const uint8_t *p) { return p[0]|(p[1]<<8)|(p[2]<<16)|((uint32_t)p[3]<<24); }
 static void put32(uint8_t *p,uint32_t n) { for(unsigned i=0;i<4;i++)p[i]=n>>(8*i); }
 static unsigned snapshot_base_size(void) { return sizeof(vm)+dynamic_size; }
-static unsigned snapshot_size(void) { return snapshot_base_size()+(version==5?sizeof(streams)+sizeof(screen):((streams.depth||!streams.screen)?sizeof(streams):0)); }
+static unsigned snapshot_size(void) { return snapshot_base_size()+(SCR?sizeof(streams)+sizeof(screen):((streams.depth||!streams.screen)?sizeof(streams):0)); }
 /* Snapshot layout (unchanged): vm | dynamic memory | streams | screen (V5). */
 static void snapshot_read(unsigned off,uint8_t *dst,unsigned n) {
   unsigned base=snapshot_base_size();
@@ -422,8 +458,8 @@ static void snapshot_read(unsigned off,uint8_t *dst,unsigned n) {
     unsigned k;const volatile uint8_t *src;
     if(off<sizeof(vm)){k=sizeof(vm)-off;src=(const uint8_t*)&vm+off;}
     else if(off<base){k=base-off;src=dynamic_memory+(off-sizeof(vm));}
-    else if(version==5&&off>=base+sizeof(streams)){k=n;src=(const uint8_t*)&screen+(off-base-sizeof(streams));}
-    else {k=version==5?base+sizeof(streams)-off:n;src=(const uint8_t*)&streams+(off-base);}
+    else if(SCR&&off>=base+sizeof(streams)){k=n;src=(const uint8_t*)&screen+(off-base-sizeof(streams));}
+    else {k=SCR?base+sizeof(streams)-off:n;src=(const uint8_t*)&streams+(off-base);}
     if(k>n)k=n;
     copy_out(dst,src,k);dst+=k;off+=k;n-=k;
   }
@@ -434,8 +470,8 @@ static void snapshot_write(unsigned off,const uint8_t *src,unsigned n) {
     unsigned k;volatile uint8_t *dst;
     if(off<sizeof(vm)){k=sizeof(vm)-off;dst=(uint8_t*)&vm+off;}
     else if(off<base){k=base-off;dst=dynamic_memory+(off-sizeof(vm));}
-    else if(version==5&&off>=base+sizeof(streams)){k=n;dst=(uint8_t*)&screen+(off-base-sizeof(streams));}
-    else {k=version==5?base+sizeof(streams)-off:n;dst=(uint8_t*)&streams+(off-base);}
+    else if(SCR&&off>=base+sizeof(streams)){k=n;dst=(uint8_t*)&screen+(off-base-sizeof(streams));}
+    else {k=SCR?base+sizeof(streams)-off:n;dst=(uint8_t*)&streams+(off-base);}
     if(k>n)k=n;
     copy_in(dst,src,k);src+=k;off+=k;n-=k;
   }
@@ -443,7 +479,7 @@ static void snapshot_write(unsigned off,const uint8_t *src,unsigned n) {
 static int save_header(unsigned bank,uint32_t *generation,uint32_t *hash) {
   if(!storage_read(STORAGE_SAVE_A+bank,0,sector_buf))return 0;
   unsigned size=get32(sector_buf+8);
-  if(get32(sector_buf)!=SAVE_MAGIC||(version==5?size!=snapshot_base_size()+sizeof(streams)+sizeof(screen):(size!=snapshot_base_size()&&size!=snapshot_base_size()+sizeof(streams))))return 0;
+  if(get32(sector_buf)!=SAVE_MAGIC||(SCR?size!=snapshot_base_size()+sizeof(streams)+sizeof(screen):(size!=snapshot_base_size()&&size!=snapshot_base_size()+sizeof(streams))))return 0;
   for(unsigned i=0;i<STORAGE_ID_BYTES;i++)if(sector_buf[16+i]!=storage_story_id()[i])return 0;
   *generation=get32(sector_buf+4);*hash=get32(sector_buf+12);return 1;
 }
@@ -463,9 +499,9 @@ static void menu_number(unsigned n) { if(n>=10)menu_number(n/10);ui_put('0'+n%10
 static int choose_save_slot_inner(int saving) {
   unsigned count=storage_game_slots();if(!count)return 0;
   if(count==1)return storage_select_save(0); /* Existing cards keep their flow. */
-  console_story_flush();if(version==5)screen_flush();say(saving?"\nSave slots for ":"\nRestore slots for ");
+  console_story_flush();if(SCR)screen_flush();say(saving?"\nSave slots for ":"\nRestore slots for ");
   const char *name=story_title();
-  while(*name){unsigned c=unicode_utf8(&name);if(version==5)screen_name_put(c);else console_put(c);}
+  while(*name){unsigned c=unicode_utf8(&name);if(SCR)screen_name_put(c);else console_put(c);}
   say(":\n");
   unsigned occupied=0;
   for(unsigned slot=0;slot<count;slot++) {
@@ -499,7 +535,7 @@ static int choose_save_slot(int saving) {
   display_move(screen.row[old_window],screen.col[old_window]);return result;
 }
 static int save_game(void) {
-  console_story_flush();if(version==5)screen_flush();
+  console_story_flush();if(SCR)screen_flush();
   if(!choose_save_slot(1))return 0;
   uint32_t gen[2]={0,0},h;int ok[2];for(unsigned i=0;i<2;i++)ok[i]=save_header(i,&gen[i],&h);
   unsigned newest=ok[1]&&(!ok[0]||(int32_t)(gen[1]-gen[0])>0);unsigned target=(ok[0]||ok[1])?newest^1:0;
@@ -517,7 +553,7 @@ static int save_game(void) {
   return storage_write(target,0,sector_buf);
 }
 static int restore_game(void) {
-  console_story_flush();if(version==5)screen_flush();
+  console_story_flush();if(SCR)screen_flush();
   if(!choose_save_slot(0))return 0;
   uint32_t gen[2]={0,0},hash[2];int ok[2];for(unsigned i=0;i<2;i++)ok[i]=save_header(i,&gen[i],&hash[i]);
   unsigned newest=ok[1]&&(!ok[0]||(int32_t)(gen[1]-gen[0])>0);
@@ -535,34 +571,41 @@ static int restore_game(void) {
       {unsigned n=size-off;if(n>512)n=512;snapshot_write(off,sector_buf,n);}}
     if(streams.depth>16||streams.screen>1)fatal("invalid saved output streams");
     dynamic_memory[17]&=~1;
-    undo_size=0;output_window=0;if(version==5){if(screen.window>1||screen.split>31||screen.row[0]>31||screen.row[1]>31||screen.col[0]>80||screen.col[1]>80)fatal("invalid saved screen");display_move(screen.row[screen.window],screen.col[screen.window]);}return 1;
+    undo_size=0;output_window=0;if(SCR){if(screen.window>1||screen.split>31||screen.row[0]>31||screen.row[1]>31||screen.col[0]>80||screen.col[1]>80)fatal("invalid saved screen");display_move(screen.row[screen.window],screen.col[screen.window]);}return 1;
   }
   return 0;
 }
 static void restart(void) {
   for(unsigned i=0;i<sizeof(vm);i++)((uint8_t*)&vm)[i]=0;
   dynamic_size=0;dynamic_size=(story(14)<<8)|story(15);
-  version=story(0);if(dynamic_size<64||(version!=3&&version!=5))fatal("incompatible story memory");
+  version=story(0);if(dynamic_size<64||(version<3||version>6))fatal("incompatible story memory");
   {unsigned i=0;for(;i+4<=dynamic_size;i+=4)*(volatile uint32_t*)(dynamic_memory+i)=*(volatile const uint32_t*)(story_image+i);for(;i<dynamic_size;i++)dynamic_memory[i]=story(i);}
   objects=rw(10);globals=rw(12);dictionary=rw(8);abbreviations=rw(24);vm.pc=rw(6);vm.random=0x12345678;
-  dynamic_memory[1]=version==5?0x10:(dynamic_memory[1]&~0x70); /* status available, split unavailable, variable pitch unavailable */
+  routine_off=version==6?8U*rw(40):0;string_off=version==6?8U*rw(42):0;
+  if(version==6){vm.pc=packed_r(rw(6))+1;} /* start = packed main routine: skip its locals count (locals start at 0, a return from main stops) */
+  dynamic_memory[1]=SCR?0x90:(dynamic_memory[1]&~0x70); /* status available, split unavailable, variable pitch unavailable */
   dynamic_memory[17]&=~1; /* No transcript file backend. */
   reset_streams();
-  if(version==5){wb(30,6);wb(31,'A');wb(32,32);wb(33,80);ww(34,80);ww(36,32);wb(38,1);wb(39,1);wb(44,2);wb(45,9);ww(50,0x0100);wb(17,(rb(17)&~0xe8)|16);}
-  title_restart();output_window=0;split_lines=0;stopped=0;undo_size=0;if(version==5){screen_reset();screen.pc_graphics=story(2)==0&&story(3)==57&&story(18)=='8'&&story(19)=='7'&&story(20)=='1'&&story(21)=='2'&&story(22)=='2'&&story(23)=='1'&&story(28)==0xc5&&story(29)==0xad;}
+  if(SCR){wb(30,6);wb(31,'A');wb(32,32);wb(33,80);if(V5P){ww(34,version==6?1280:80);ww(36,version==6?800:32);wb(38,version==6?25:1);wb(39,version==6?16:1);wb(44,2);wb(45,9);ww(50,0x0100);wb(17,(rb(17)&~0xe8)|16|(version==6&&storage_pictures()?8:0));}}
+  title_restart();output_window=0;split_lines=0;stopped=0;undo_size=0;if(SCR){screen_reset();if(version==6){v6_nl_hook=nl_interrupt;v6_reset();}
+  if(version==6)gfx_init();screen.pc_graphics=story(2)==0&&story(3)==57&&story(18)=='8'&&story(19)=='7'&&story(20)=='1'&&story(21)=='2'&&story(22)=='2'&&story(23)=='1'&&story(28)==0xc5&&story(29)==0xad;}
 }
 static uint16_t operand(unsigned type) { if(type==0)return fetchw();unsigned b=fetch();return type==2?variable(b,0):b; }
 static void call(uint16_t *args,unsigned count,int discard) {
   unsigned dest=discard?0:fetch(),x=args[0];if(!x){if(!discard)setvar(dest,0,0);return;}
   if(vm.depth+1==FRAME_MAX)fatal("call depth");struct frame *f=&vm.frames[++vm.depth];
-  f->pc=vm.pc;f->base=vm.sp;f->result=dest;f->pad=(discard?128:0)|(count-1);vm.pc=packed(x);
+  f->pc=vm.pc;f->base=vm.sp;f->result=dest;f->pad=(discard?128:0)|(count-1);vm.pc=packed_r(x);
   unsigned locals=fetch();if(locals>15)fatal("local count");
-  for(unsigned i=0;i<15;i++)f->locals[i]=i<locals&&version==3?fetchw():0;
+  for(unsigned i=0;i<15;i++)f->locals[i]=i<locals&&version<5?fetchw():0;
   for(unsigned i=1;i<count&&i<=locals;i++)f->locals[i-1]=args[i];
 }
+static void nl_interrupt(unsigned routine) { run_timer(routine); }
+/* ---- V6 windows: property table (Frotz numbering) lives in screen.c with the window drawing code. ---- */
+static struct v6win *V6W(uint16_t w) { if(w==0xFFFD)w=v6cur;if(w>7){fatal("invalid V6 window");w=0;}return &v6w[w]; }
+static void bad_op(unsigned group,unsigned op);
 static void execute(void) {
   uint16_t a[8]={0};unsigned n=0,op=fetch(),group;
-  if(op==190&&version==5){group=4;op=fetch();unsigned types=fetch();for(int i=6;i>=0;i-=2){unsigned t=(types>>i)&3;if(t==3)break;a[n++]=operand(t);}}
+  if(op==190&&V5P){group=4;op=fetch();unsigned types=fetch();for(int i=6;i>=0;i-=2){unsigned t=(types>>i)&3;if(t==3)break;a[n++]=operand(t);}}
   else if(op<128){group=2;a[n++]=operand(op&64?2:1);a[n++]=operand(op&32?2:1);op&=31;}
   else if(op<176){group=1;a[n++]=operand((op>>4)&3);op&=15;}
   else if(op<192){group=0;op&=15;}
@@ -571,19 +614,19 @@ static void execute(void) {
   if(group==0)switch(op) {
     case 0:ret(1);break;case 1:ret(0);break;
     case 2:vm.pc=ztext(vm.pc,0);break;case 3:vm.pc=ztext(vm.pc,0);zout('\n');ret(1);break;
-    case 4:break;case 5:branch(save_game());break;case 6:if(restore_game())branch(1);else branch(0);break;
-    case 7:restart();break;case 8:ret(pop());break;case 9:if(version==5)store(vm.depth);else pop();break;case 10:stopped=1;break;
+    case 4:break;case 5:if(version==4){v=save_game();store(v);}else branch(save_game());break;case 6:if(version==4){if(restore_game())store(2);else store(0);}else if(restore_game())branch(1);else branch(0);break;
+    case 7:restart();break;case 8:ret(pop());break;case 9:if(V5P)store(vm.depth);else pop();break;case 10:stopped=1;break;
     case 11:zout('\n');break;case 12:if(version==3)status();break;
-    case 13:{unsigned sum=0;for(unsigned i=64;i<(rw(26)?packed(rw(26)):storage_story_size());i++)sum+=story(i);branch((uint16_t)sum==rw(28));break;}
-    case 15:branch(1);break;default:fatal("unknown 0OP");
+    case 13:{unsigned sum=0;for(unsigned i=64;i<(rw(26)?(version==6?8U*rw(26):packed(rw(26))):storage_story_size());i++)sum+=story(i);branch((uint16_t)sum==rw(28));break;}
+    case 15:branch(1);break;default:bad_op(0,op);
   }
   else if(group==1)switch(op) {
     case 0:branch(!x);break;case 1:v=sibling(x);store(v);branch(v);break;case 2:v=child(x);store(v);branch(v);break;
     case 3:store(parent(x));break;case 4:store(!x?0:version==3?1+(rb(x-1)>>5):(rb(x-1)&128)?((rb(x-1)&63)?rb(x-1)&63:64):((rb(x-1)&64)?2:1));break;
     case 5:setvar(x,variable(x,1)+1,1);break;case 6:setvar(x,variable(x,1)-1,1);break;
     case 7:ztext(x,0);break;case 8:call(a,n,0);break;case 9:remove_obj(x);break;case 10:if(rb(prop_table(x)))ztext(prop_table(x)+1,0);break;
-    case 11:ret(x);break;case 12:vm.pc+=sx-2;break;case 13:ztext(packed(x),0);break;
-    case 14:store(variable(x,1));break;case 15:if(version==5)call(a,n,1);else store(~x);break;default:fatal("unknown 1OP");
+    case 11:ret(x);break;case 12:vm.pc+=sx-2;break;case 13:ztext(packed_s(x),0);break;
+    case 14:store(variable(x,1));break;case 15:if(V5P)call(a,n,1);else store(~x);break;default:bad_op(1,op);
   }
   else if(group==2)switch(op) {
     case 1:v=0;for(unsigned i=1;i<n;i++)v|=x==a[i];branch(v);break;
@@ -600,40 +643,43 @@ static void execute(void) {
     case 19:p=y?prop_find(x,y):0;if(y&&!p)fatal("next property missing");p=y?prop_next(p):prop_start(x);store(prop_number(p));break;
     case 20:store(x+y);break;case 21:store(x-y);break;case 22:store(sx*sy);break;
     case 23:if(!y)fatal("division by zero");store(sx/sy);break;case 24:if(!y)fatal("division by zero");store(sx%sy);break;
-    case 25:call(a,n,0);break;case 26:call(a,n,1);break;case 27:if(version==5)screen_flush();break;
+    case 25:call(a,n,0);break;case 26:call(a,n,1);break;case 27:if(SCR)screen_flush();break;
     case 28:if(y>vm.depth)fatal("invalid catch frame");vm.depth=y;ret(x);break;
-    default:fatal("unknown 2OP");
+    default:bad_op(2,op);
   }
   else if(group==3)switch(op) {
     case 0:case 12:call(a,n,0);break;
     case 1:ww(x+2U*y,a[2]);break;case 2:wb(x+(uint32_t)y,a[2]);break;
     case 3:p=prop_find(x,y);if(!p)fatal("put missing property");if(prop_length(p)==1)wb(p+prop_header(p),a[2]);else ww(p+prop_header(p),a[2]);break;
-    case 4:read_line(x,y);if(version==5)store(13);break;case 5:zout(x);break;case 6:number(sx);break;
+    case 4:v=read_line(x,y,n>2?a[2]:0,n>3?a[3]:0);if(V5P)store(v);break;case 5:zout(x);break;case 6:number(sx);break;
     case 7:if(sx<=0){vm.random=sx?-(int)sx:0x12345678;store(0);}else{vm.random^=vm.random<<13;vm.random^=vm.random>>17;vm.random^=vm.random<<5;store(vm.random%x+1);}break;
-    case 8:push(x);break;case 9:setvar(x,pop(),1);break;
-    case 10:console_story_flush();if(version==5)screen_flush();split_lines=x;if(version==5)screen_split(x);break;case 11:console_story_flush();if(version==5)screen_flush();output_window=x&&split_lines;if(version==5)screen_window(x);break;
+    case 8:push(x);break;case 9:if(version==6){if(n){unsigned size=rw(x)+1;ww(x,size);v=rw(x+2U*size);}else v=pop();store(v);}else setvar(x,pop(),1);break;
+    case 10:console_story_flush();if(SCR)screen_flush();split_lines=x;if(SCR&&version!=6)screen_split(x);break;case 11:{unsigned sw=x;if(version==6){if(x!=0xFFFD)v6cur=x>7?0:x;console_story_flush();screen_flush();output_window=0;v6_select();break;}console_story_flush();if(SCR)screen_flush();output_window=sw&&split_lines;if(SCR)screen_window(sw);break;}
     case 19:output_stream(sx,y,n);break;
-    case 13:screen_erase(sx);break;case 14:if(x==1)screen_erase_line();break;case 15:screen_cursor(x,y);break;
-    case 16:screen_flush();ww(x,screen.row[screen.window]+1);ww(x+2,screen.col[screen.window]+1);break;
+    case 13:screen_erase(sx);break;case 14:if(x==1)screen_erase_line();break;case 15:if(version==6){if(sx<0)break;v6_cursor(n>2?a[2]:8,x,y);}else screen_cursor(x,y);break; /* V6: y -1/-2 = cursor off/on (ignored); positions clamp to the 80x32 grid */
+    case 16:screen_flush();if(version==6){const struct v6win *w=V6W(0xFFFD);ww(x,w->p[4]);ww(x+2,w->p[5]);}else{ww(x,screen.row[screen.window]+1);ww(x+2,screen.col[screen.window]+1);}break;
     case 17:screen_style(x);break;case 18:screen_flush();screen.buffer=x!=0;break;case 20:case 21:break;
-    case 22:
+    case 22:{
+      unsigned iv=n>2?a[1]*100:0,rt=n>2?a[2]:0;if(!rt)iv=0;
       for(;;) {
+        if(iv)console_key_deadline(1,platform_ms()+iv);
         unsigned key=unicode_key();
+        if(key==KEY_TIMEOUT){console_key_deadline(0,0);if(run_timer(rt)){v=0;break;}continue;}
         if(key==27){unsigned c=unicode_key();v=27;if(c=='['||c=='O'){do{c=unicode_key();}while(c>=0x30&&c<0x40);v=c=='A'?129:c=='B'?130:c=='D'?131:c=='C'?132:27;}break;}
         if(key==10||key==13){v=13;break;}
         if(key==8||key==127){v=8;break;}
         if(key==KEY_UP||key==KEY_DOWN){v=key==KEY_UP?129:130;break;}
         v=unicode_zscii(key);if(v)break;
       }
-      store(v);break;
+      console_key_deadline(0,0);store(v);break;}
     case 23:{unsigned form=n>3?a[3]:0x82;v=0;for(unsigned i=0;i<a[2];i++){p=y+i*(form&127);if((form&128?rw(p):rb(p))==x){v=p;break;}}store(v);branch(v);break;}
     case 24:store(~x);break;case 25:case 26:call(a,n,1);break;
     case 27:tokenize(x,y,n>2&&a[2]?a[2]:dictionary,n>3?a[3]:0);break;
     case 28:{uint8_t key[6];encode_word(x+a[2],y,key);for(unsigned i=0;i<6;i++)wb(a[3]+i,key[i]);break;}
     case 29:{int size=(int16_t)a[2];unsigned len=size<0?-size:size;if(!y){for(unsigned i=0;i<len;i++)wb(x+i,0);}else if(size>=0&&y>x){while(len){len--;wb(y+len,rb(x+len));}}else for(unsigned i=0;i<len;i++)wb(y+i,rb(x+i));break;}
-    case 30:{unsigned height=n>2?a[2]:1,skip=n>3?a[3]:0;screen_flush();unsigned start_col=screen.col[screen.window];for(unsigned r=0;r<height;r++){if(r){zout('\n');screen_flush();screen.col[screen.window]=start_col;}for(unsigned c=0;c<y;c++)zout(rb(x+r*(y+skip)+c));}break;}
-    case 31:branch((vm.frames[vm.depth].pad&127)>=x);break;
-    default:fatal("unknown VAR");
+    case 30:{unsigned height=n>2?a[2]:1,skip=n>3?a[3]:0;screen_flush();unsigned start_col=screen_col_get();for(unsigned r=0;r<height;r++){if(r){zout('\n');screen_flush();screen_col_set(start_col);}for(unsigned c=0;c<y;c++)zout(rb(x+r*(y+skip)+c));}break;}
+    case 31:branch((vm.frames[vm.depth].pad&63)>=x);break;
+    default:bad_op(3,op);
   }
   else switch(op) {
     case 0:if(n){store(0);break;}v=save_game();store(v);break;
@@ -644,20 +690,49 @@ static void execute(void) {
     case 9:undo_size=snapshot_size();for(unsigned i=0;i<undo_size;i+=512){unsigned k=undo_size-i;if(k>512)k=512;snapshot_read(i,sector_buf,k);copy_in(undo_image+i,sector_buf,k);}store(1);break;
     case 10:if(!undo_size){store(0);break;}for(unsigned i=0;i<undo_size;i+=512){unsigned k=undo_size-i;if(k>512)k=512;copy_out(sector_buf,undo_image+i,k);snapshot_write(i,sector_buf,k);}undo_size=0;store(2);display_move(screen.row[screen.window],screen.col[screen.window]);break;
     case 11:unicode_out(x);break;case 12:store(unicode_printable(x)?1|(unicode_zscii(x)?2:0):0);break;
-    default:fatal("unknown EXT");
+    case 5:case 7:{ /* draw_picture / erase_picture: y,x are window-relative cells (0 = cursor position) */
+      const struct v6win *w=V6W(0xFFFD);unsigned py=n>1?y:0,px=n>2?a[2]:0;
+      if(!py)py=w->p[4];if(!px)px=w->p[5];
+      if(op==5)gfx_draw(x,w->p[0]-1+py,w->p[1]-1+px,v6cur,(w->p[14]&2)!=0);else gfx_erase_picture(x,w->p[0]-1+py,w->p[1]-1+px);
+      break;}
+    case 20:v6_scroll(x,sy>=0?(sy+12)/25:-((-sy+12)/25));break; /* scroll_window: units -> whole text rows */
+    case 6:{ /* picture_data: sizes in character cells (the 320x200 picture screen maps onto the 80x32 grid) */
+      unsigned pw,ph;
+      if(!x){unsigned c=storage_pictures();if(c){ww(y,c);ww(y+2,0);}branch(c!=0);}
+      else if(storage_picture_size(x,&pw,&ph)){{unsigned hc=ph*4,wc=pw*4; /* V6 units: 4 per native pixel */ ww(y,hc?hc:1);ww(y+2,wc?wc:1);
+}branch(1);}
+      else branch(0);
+      break;}
+    case 8:{struct v6win *w=V6W(n>2?a[2]:0xFFFD);screen_flush();w->p[6]=x;w->p[7]=y;if(w->p[5]<=x||w->p[5]>(unsigned)(w->p[3]-y)){w->p[5]=x+1;if(w==&v6w[v6cur])v6_cursor(v6cur,w->p[4],w->p[5]);}break;} /* set_margins (cursor protected as in Frotz) */
+    case 16:{struct v6win *w=V6W(x);w->p[0]=y;w->p[1]=a[2];break;} /* move_window */
+    case 17:{struct v6win *w=V6W(x);w->p[2]=y;w->p[3]=a[2];break;} /* window_size */
+    case 18:{struct v6win *w=V6W(x);unsigned f=y,m=n>2?a[2]:0;w->p[14]=m==0?f:m==1?(w->p[14]|f):m==2?(w->p[14]&~f):(w->p[14]^f);break;} /* window_style */
+    case 19:{struct v6win *w=V6W(x);store(y<18?w->p[y]:0);
+break;} /* get_wind_prop */
+    case 25:{struct v6win *w=V6W(x);if(y<18)w->p[y]=a[2];break;} /* put_wind_prop */
+    case 21:if(n>1){unsigned size=rw(y)+x;ww(y,size);}else{if(vm.sp<x)fatal("stack underflow");vm.sp-=x;}break; /* pop_stack */
+    case 24:{unsigned size=rw(y);if(size){ww(y+2U*size,x);ww(y,size-1);}branch(size!=0);break;} /* push_stack */
+    case 22:for(unsigned i=0;i<4;i++)ww(x+2U*i,0);break; /* read_mouse: none */
+    case 23:case 28:break; /* mouse_window, picture_table */
+    case 27:branch(0);break; /* make_menu: none */
+    default:bad_op(4,op);
   }
 }
 static void say_num(unsigned v){char b[12],o[12];int n=0,i;do{b[n++]='0'+v%10;v/=10;}while(v);for(i=0;i<n;i++)o[i]=b[n-1-i];o[n]=0;say(o);}
+static void bad_op(unsigned group,unsigned op){
+  static const char *g[]={"0OP","1OP","2OP","VAR","EXT"};
+  console_story_flush();if(SCR)screen_flush();say("\nCORE ERROR: unknown ");say(g[group]);say(" opcode ");say_num(op);say(" at pc ");say_num(vm.pc);say("\n");stopped=1;
+}
 static void say_hex2(unsigned v){char o[4];o[0]="0123456789abcdef"[(v>>4)&15];o[1]="0123456789abcdef"[v&15];o[2]=' ';o[3]=0;say(o);}
 int main(void) {
   platform_init();say("Z-machine for MiSTer\n\n");
   while(!platform_story_length()){}
   if(!storage_init()){
     say("Story check failed. Length ");say_num(platform_story_length());say(" bytes, first bytes in SDRAM:\n");
-    for(unsigned i=0;i<16;i++)say_hex2(*(volatile uint8_t*)(0x30000000U+i));
+    for(unsigned i=0;i<16;i++)say_hex2(*(volatile uint8_t*)(0x30100000U+i));
     say("\n");
-    fatal("story header must be Z-machine V3 or V5 (.z3 .z5 .dat all accepted)");
+    fatal("story must be Z-machine V3, V4 or V5 (V6 not supported yet)");
   }
   story_size=storage_story_size();
-  restart();while(!stopped)execute();console_story_flush();if(version==5)screen_flush();say("\nGame stopped. Press reset to play again.\n");return 0;
+  restart();run_until(-1);console_story_flush();if(SCR)screen_flush();say("\nGame stopped. Press reset to play again.\n");return 0;
 }

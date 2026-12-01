@@ -41,7 +41,8 @@ assign VIDEO_ARY = (!ar) ? 12'd9 : 12'd0;
 localparam CONF_STR = {
 	"Zork;;",
 	"-;",
-	"FS0,Z3 Z5 DAT,Load Story;",
+	"FS0,Z3 Z4 Z5 ROMZ6 ZLBDAT,Load Story;",   // extensions are consecutive 3-character groups (space-padded), NOT separated
+	"F2,BLB,Load Pictures;",                          // V6 picture Blorb (resource-only .blb): loaded by a .mgl launcher BEFORE the story
 	"FS1,FNT,Load Font;",
 	"-,Stories: /zork;",
 	"-,Saves: saves/Zork;",
@@ -122,14 +123,19 @@ wire reset = RESET | status[0] | buttons[1] | ~pll_locked;
 reg [31:0] story_length = 0;
 reg  [7:0] load_count   = 0;
 reg        dl_d = 0;
-// Stories: index[5:0]==0 with the file-extension number in [15:6] (Z3=0,Z5=1,DAT=2). The font loads either from the OSD
-// (FS1, index 1) or automatically as games/Zork/boot3.rom (Main sends it as index 3<<6 = 0xC0).
+// Stories: index[5:0]==0 with the file-extension number in [15:6] (position in the FS0 list: Z3=0,Z4=1,Z5=2,ROM=3,Z6=4,ZLB=5,DAT=6).
+// Extension number 3 (ROM, a placeholder) MUST NOT be a story extension: Main sends boot3.rom as index 3<<6 = 0xC0, which is the font
+// (also loadable from the OSD as FS1, index 1). Extensions are matched on exactly three letters, so Z-code Blorbs use .zlb.
 wire       font_dl  = ioctl_download && (ioctl_index == 16'h00C0 || ioctl_index[5:0] == 1);
 wire       story_dl = ioctl_download && (ioctl_index[5:0] == 0) && (ioctl_index[15:6] != 10'd3);
-wire       story_we = story_dl && ioctl_wr && (ioctl_addr < 27'h40000);
-wire       font_we  = font_dl  && ioctl_wr && (ioctl_addr < 27'h70000);
+wire       pic_dl   = ioctl_download && (ioctl_index[5:0] == 2);           // picture Blorb (F2), SDRAM 0x200000
+wire       pic_we   = pic_dl   && ioctl_wr && (ioctl_addr < 27'h100000);   // up to 1 MB
+wire       story_we = story_dl && ioctl_wr && (ioctl_addr < 27'h100000);   // story file / Z-code Blorb up to 1 MB
+wire       font_we  = font_dl  && ioctl_wr && (ioctl_addr < 27'h80000);
 reg [31:0] font_length = 0;
 reg        fdl_d = 0;
+reg [31:0] pic_length = 0;
+reg        pdl_d = 0;
 
 always @(posedge clk_sys) begin
 	dl_d <= story_dl;
@@ -139,6 +145,9 @@ always @(posedge clk_sys) begin
 	fdl_d <= font_dl;
 	if (font_dl && !fdl_d) font_length <= 0;
 	if (font_we) font_length <= ioctl_addr + 1'd1;
+	pdl_d <= pic_dl;
+	if (pic_dl && !pdl_d) pic_length <= 0;
+	if (pic_we) pic_length <= ioctl_addr + 1'd1;
 end
 
 ///////////////////////   KEYBOARD   ///////////////////////////////
@@ -184,25 +193,34 @@ wire        text_write;
 wire [14:0] g_addr;
 wire [15:0] g_data;
 wire        g_write;
+wire        gfx_en, pal_we;
+wire [13:0] gfx_addr;
+wire [31:0] gfx_wdata;
+wire [3:0]  gfx_we;
+wire [7:0]  pal_addr;
+wire [23:0] pal_data;
 
 zork_soc soc
 (
 	.clk(clk_sys),
-	.reset(reset | story_dl | font_dl | load_wait),
+	.reset(reset | story_dl | font_dl | pic_dl | load_wait),
 	.key_push(key_push),
 	.key_data(key_data),
-	.load_active(story_dl | font_dl),
-	.load_we(story_we | font_we),
-	.load_addr(font_dl ? {1'b1, ioctl_addr[18:0]} : {1'b0, ioctl_addr[18:0]}),
+	.load_active(story_dl | font_dl | pic_dl),
+	.load_we(story_we | font_we | pic_we),
+	.load_addr(font_dl ? (22'h300000 + {3'b0, ioctl_addr[18:0]}) : pic_dl ? (22'h200000 + {2'b0, ioctl_addr[19:0]}) : (22'h100000 + {2'b0, ioctl_addr[19:0]})),
 	.load_data(ioctl_dout),
 	.story_length(story_length),
 	.font_length(font_length),
+	.pic_length(pic_length),
 	.load_count(load_count),
 	.trap(trap),
 	.text_addr(text_addr),
 	.text_data(text_data),
 	.text_write(text_write),
 	.text_read(text_read),
+	.gfx_en(gfx_en), .gfx_addr(gfx_addr), .gfx_wdata(gfx_wdata), .gfx_we(gfx_we),
+	.pal_addr(pal_addr), .pal_data(pal_data), .pal_we(pal_we),
 	.g_addr(g_addr), .g_data(g_data), .g_write(g_write),
 	.SDRAM_A(SDRAM_A), .SDRAM_BA(SDRAM_BA), .SDRAM_DQ(SDRAM_DQ),
 	.SDRAM_DQML(SDRAM_DQML), .SDRAM_DQMH(SDRAM_DQMH), .SDRAM_nCS(SDRAM_nCS),
@@ -238,6 +256,8 @@ text_video video
 	.cpu_write(text_write),
 	.cpu_read(text_read),
 	.g_addr(g_addr), .g_data(g_data), .g_write(g_write),
+	.gfx_en(gfx_en), .gfx_addr(gfx_addr), .gfx_wdata(gfx_wdata), .gfx_we(gfx_we),
+	.pal_addr(pal_addr), .pal_data(pal_data), .pal_we(pal_we),
 	.ce_pix(ce_pix),
 	.hblank(hblank), .hsync(hsync), .vblank(vblank), .vsync(vsync),
 	.r(vr), .g(vg), .b(vb)

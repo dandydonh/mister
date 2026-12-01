@@ -4,6 +4,19 @@
 /* V5 owns the complete 79 by 32 character screen, including its status area. */
 struct screen_state { uint16_t row[2],col[2],split,window,style,font,buffer,word_length,pc_graphics; char word[80]; };
 extern struct screen_state screen;
+/* V6 window model (Frotz property numbering, units = character cells): p[0..1] y,x of top-left (1-based), p[2..3] height,width,
+ * p[4..5] cursor y,x (1-based, window relative), p[6..7] left,right margin, p[8..9] newline interrupt routine/count, p[10] style,
+ * p[11] colours, p[12] font, p[13] font size, p[14] attributes (1 wrap, 2 scroll, 4 transcript, 8 buffer), p[15] line count, p[16..17] true colours. */
+struct v6win { uint16_t p[18]; };
+extern struct v6win v6w[8];
+extern unsigned v6cur;
+extern void (*v6_nl_hook)(unsigned routine);
+void v6_reset(void);
+void v6_select(void);
+void v6_cursor(unsigned window,unsigned row,unsigned col);
+void v6_scroll(unsigned window,int lines);
+unsigned screen_col_get(void);
+void screen_col_set(unsigned col);
 void screen_reset(void);
 void screen_put(int c);
 /* Unicode scalars after the interpreter translates ZSCII. */
@@ -23,4 +36,6 @@ void display_cell(unsigned row,unsigned col,int c,unsigned inverse);
 void display_scroll(unsigned top);
 void display_clear(unsigned first,unsigned last);
 void display_move(unsigned row,unsigned col);
+void display_clear_rect(unsigned top,unsigned left,unsigned height,unsigned width);
+void display_scroll_rect(unsigned top,unsigned left,unsigned height,unsigned width,int lines);
 #endif

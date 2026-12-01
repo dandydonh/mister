@@ -3,7 +3,7 @@ module tb2;
   reg clk=0; always #10 clk=~clk;
   reg reset=1;
   wire trap; wire [11:0] ta; wire [11:0] td,tr; wire [14:0] tga; wire [15:0] tgd; wire tgw; wire tw;
-  reg load_active=0, load_we=0; reg [19:0] load_addr=0; reg [7:0] load_data=0;
+  reg load_active=0, load_we=0; reg [21:0] load_addr=0; reg [7:0] load_data=0;
   reg [31:0] story_length=0; reg [7:0] load_count=0;
   wire [12:0] sa; wire [1:0] sba; wire [15:0] sdq; wire sdqml,sdqmh,sncs,sncas,snras,snwe,scke; wire load_wait;
   sdram_model sdm(.clk(clk),.cke(scke),.ncs(sncs),.nras(snras),.ncas(sncas),.nwe(snwe),.a(sa),.ba(sba),.dq(sdq),.dqml(sdqml),.dqmh(sdqmh));
@@ -17,7 +17,7 @@ module tb2;
   wire ce,hb,hs,vb,vs; wire [7:0] r,g,b;
   text_video v(.clk(clk),.cpu_clk(clk),.cpu_addr(ta),.cpu_data(td),.cpu_write(tw),.cpu_read(tr),.g_addr(tga),.g_data(tgd),.g_write(tgw),
     .ce_pix(ce),.hblank(hb),.hsync(hs),.vblank(vb),.vsync(vs),.r(r),.g(g),.b(b));
-  reg [7:0] story[0:262143]; integer len, i,row,col; reg [7:0] ch; reg [1023:0] fname;
+  reg [7:0] story[0:1048575]; integer len, i,row,col; reg [7:0] ch; reg [1023:0] fname;
   task dump; begin
     for(row=0;row<32;row=row+1) begin
       for(col=0;col<80;col=col+1) begin ch=v.text[row*80+col]; $write("%c",(ch&127)<32?8'h20:(ch&127)); end
@@ -52,7 +52,7 @@ module tb2;
     $readmemh(fname,story);
     #200000; // SDRAM power-up init (~100 us)
     load_active=1; reset<=1;
-    for(i=0;i<len;i=i+1) begin @(posedge clk); while(load_wait) @(posedge clk); load_addr<=i; load_data<=story[i]; load_we<=1; @(posedge clk); load_we<=0; end
+    for(i=0;i<len;i=i+1) begin @(posedge clk); while(load_wait) @(posedge clk); load_addr<=22'h100000+i; load_data<=story[i]; load_we<=1; @(posedge clk); load_we<=0; end
     @(posedge clk); while(load_wait) @(posedge clk); story_length<=len; @(posedge clk); load_active<=0; load_count<=1;
     repeat(10) @(posedge clk);
     $display("DBG model mem: %h %h %h %h %h %h (story %h %h %h %h %h %h %h %h)",sdm.mem[0],sdm.mem[1],sdm.mem[2],sdm.mem[3],sdm.mem[4],sdm.mem[5],story[0],story[1],story[2],story[3],story[4],story[5],story[6],story[7]);

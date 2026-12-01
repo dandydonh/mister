@@ -3,7 +3,7 @@
 #include <stdint.h>
 #define V3_DYNAMIC_MAX 65535U
 #define V3_STORY_MAX 131072U
-#define Z_STORY_MAX 262144U
+#define Z_STORY_MAX 524288U   /* story window (V6 limit) */
 /* Bound physical allocation traversal, including trailing legacy padding. */
 #define V3_FILE_MAX 1048576U
 #define STORAGE_SAVE_MAGIC 0x35564d5aU
@@ -19,6 +19,14 @@
 #define STORAGE_INDEX_EXTENTS 4096U
 enum { STORAGE_STORY, STORAGE_SAVE_A, STORAGE_SAVE_B };
 int storage_init(void);
+/* Pictures: resource lookup in the picture Blorb (OSD 'Load Pictures' file, or the story container when it is a Blorb with Pict resources).
+ * storage_pictures() returns the number of Pict resources (0 = none); storage_picture_size() gets pixel width/height of picture n. */
+unsigned storage_pictures(void);
+/* Raw PNG chunk payload of picture n (signature first). Returns 0 if absent or not a PNG. */
+int storage_picture_png(unsigned n,const volatile uint8_t **data,uint32_t *length);
+/* 1 if picture n is in the Blorb's APal (adaptive palette) list. */
+int storage_picture_adaptive(unsigned n);
+int storage_picture_size(unsigned n,unsigned *width,unsigned *height);
 int storage_read(unsigned file, unsigned sector, uint8_t *data);
 int storage_write(unsigned bank, unsigned sector, const uint8_t *data);
 int storage_writable(uint32_t sector);

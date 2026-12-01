@@ -5,7 +5,7 @@ _start:
 .option norelax
   la gp, __global_pointer$
 .option pop
-  li sp, 65536
+  li sp, 131072
   la a0, __bss_start
   la a1, __bss_end
 1:

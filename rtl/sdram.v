@@ -1,6 +1,6 @@
 // Minimal SDR SDRAM controller for the MiSTer SDRAM module (16-bit bus, 50 MHz).
 // One 32-bit access = ACTIVATE, READ/WRITE with auto-precharge, burst length 2, CAS latency 2.
-// Only rows 0..2047 / columns 0..255 / bank 0 are used (<= 1 MiB), so any module size works.
+// Only rows 0..8191 / columns 0..255 / bank 0 are used (<= 4 MiB; 13 row bits exist on every SDRAM module size).
 // Read data is captured 4 clocks after the READ command (CL2 + ~1.5 clocks of pin/flight delay); dq_in adds one register stage.
 module sdram(
   input  wire        clk,
@@ -19,7 +19,7 @@ module sdram(
   // user port: hold req until done pulses
   input  wire [4:0]  cap,        // read capture: [3:0] step (default 7), [4] sample on falling edge; firmware calibrates this
   input  wire        req,
-  input  wire [17:0] waddr,      // 32-bit word address
+  input  wire [19:0] waddr,      // 32-bit word address
   input  wire [3:0]  wstrb,      // all zero = read
   input  wire [31:0] wdata,
   output reg  [31:0] rdata,
@@ -42,12 +42,11 @@ module sdram(
   reg [3:0] step;
   reg [3:0] initstep;
   reg [8:0] refcnt;
-  reg [17:0] l_addr;reg [3:0] l_strb;reg [31:0] l_data;reg l_wr;
+  reg [19:0] l_addr;reg [3:0] l_strb;reg [31:0] l_data;reg l_wr;
   reg [15:0] rd0; reg [4:0] cap_r;
   reg [15:0] dq_in_n; always @(negedge clk) dq_in_n<=SDRAM_DQ;   // half-cycle-later sample point for calibration
   wire [15:0] samp=cap_r[4]?dq_in_n:dq_in;
-  wire [19:0] h={l_addr,1'b0};
-  assign done=(st==S_DONE);
+    assign done=(st==S_DONE);
 
   always @(posedge clk) begin
     cmd(NOP);
@@ -73,7 +72,7 @@ module sdram(
           cmd(REF);refcnt<=0;cnt<=0;st<=S_REFW;
         end else if(req)begin
           cap_r<=cap;l_addr<=waddr;l_strb<=wstrb;l_data<=wdata;l_wr<=|wstrb;
-          cmd(ACT);SDRAM_A<={2'b0,waddr[17:7]};SDRAM_BA<=2'b00;
+          cmd(ACT);SDRAM_A<=waddr[19:7];SDRAM_BA<=2'b00;
           step<=1;st<=S_ACC;
         end
       end

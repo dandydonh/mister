@@ -11,7 +11,7 @@
 #endif
 static unsigned row=1,column=0;
 #define GRAM ((volatile uint32_t *)0x10020000U)   /* glyph-cache RAM: one 16-bit glyph row per word, index (slot<<5)|row */
-#define FONT ((volatile uint32_t *)0x30080000U)   /* font file (tools/gen_font_file.py) loaded into SDRAM */
+#define FONT ((volatile uint32_t *)0x30300000U)   /* font file (tools/gen_font_file.py) loaded into SDRAM */
 /* Text-RAM cell: bit7 = inverse, bits 6:0 = g[6:0], bit8 = g[7], bits 11:9 = g[10:8] (11-bit glyph index g).
  * g<256 = ROM glyph: 0..127 ASCII; 128..223 = U+00A0..U+00FF; 224..234 = oe, OE, quotes, dashes, ellipsis, bullet, euro
  * (tools/gen_font_latin1.py). g = 0x400|slot = glyph-cache slot (1024 slots), filled on demand from the font file. */
@@ -138,6 +138,23 @@ void display_clear(unsigned first,unsigned last) {
   }
   display_inverse=0;display_row=display_col=99;
 }
+void display_clear_rect(unsigned top,unsigned left,unsigned height,unsigned width) {
+  for(unsigned r=top;r<top+height&&r<32;r++)for(unsigned c=left;c<left+width&&c<80;c++)TEXT[r*80+c]=' ';
+  display_row=display_col=99;
+}
+/* Scroll a character rectangle: lines>0 moves text up, <0 down; vacated rows are blanked. Serial terminals are not redrawn (V6 is HDMI-only). */
+void display_scroll_rect(unsigned top,unsigned left,unsigned height,unsigned width,int lines) {
+  unsigned n=lines<0?-lines:lines;
+  if(!n||top>=32||left>=80)return;
+  if(top+height>32)height=32-top;if(left+width>80)width=80-left;
+  if(n>=height){display_clear_rect(top,left,height,width);return;}
+  for(unsigned i=0;i<height-n;i++){
+    unsigned dst=lines>0?top+i:top+height-1-i,src=lines>0?dst+n:dst-n;
+    for(unsigned c=left;c<left+width;c++)TEXT[dst*80+c]=TEXT[src*80+c];
+  }
+  for(unsigned i=0;i<n;i++){unsigned r=lines>0?top+height-1-i:top+i;for(unsigned c=left;c<left+width;c++)TEXT[r*80+c]=' ';}
+  display_row=display_col=99;
+}
 void display_scroll(unsigned top) {
   for(unsigned i=top*80;i<2480;i++)TEXT[i]=TEXT[i+80];
   for(unsigned i=2480;i<2560;i++)TEXT[i]=' ';
@@ -164,6 +181,9 @@ static void terminal_byte(unsigned c) {
   }else for(unsigned i=0;i<report_length;i++)pending_keys[pending_count++]=report_bytes[i];
   report_length=0;
 }
+uint32_t platform_ms(void){return REG(60);}
+static int key_wait;static uint32_t key_at;
+void console_key_deadline(int enable,uint32_t at){key_wait=enable;key_at=at;}
 static int raw_console_event_get(void) {
   static unsigned previous_cr;
   for(;;) {
@@ -171,7 +191,7 @@ static int raw_console_event_get(void) {
     if(pending_read<pending_count){v=pending_keys[pending_read++]|256;if(pending_read==pending_count)pending_read=pending_count=0;}
     else {v=REG(0);if(v&256){terminal_byte(v&255);continue;}}
     if(v&256){int c=v&255;if(c==10&&previous_cr){previous_cr=0;continue;}previous_cr=c==13;return c;}
-    v=REG(16);if(!(v&256))continue;
+    v=REG(16);if(!(v&256)){if(key_wait&&(int32_t)(REG(60)-key_at)>=0)return KEY_TIMEOUT;continue;}
     int key=ps2_key(v&255);if(key)return key;
   }
 }
@@ -210,13 +230,13 @@ void console_serial_emit(int c) { if(c=='\n')REG(20)='\r';REG(20)=c; }
 void console_serial_previous(unsigned width) {
   serial_string("\033[1A\033[");serial_number(width-1);REG(20)='C';
 }
-/* ---- SDRAM self-test: writes a pattern to a scratch area (0x300f0000), then reads it back with each
+/* ---- SDRAM self-test: writes a pattern to a scratch area (0x30380000), then reads it back with each
  * read-capture setting (REG 52) and keeps the middle of the passing range. Result is printed on screen. ---- */
 static void p_str(const char *s){while(*s)console_emit(*s++);}
 static void p_hex(uint32_t v,unsigned d){while(d--)console_emit("0123456789abcdef"[(v>>(4*d))&15]);}
 static uint32_t test_pat(unsigned i){return (0x9e3779b1U*(i+1))^(0x01010101U<<(i&7));}
 static void sdram_calibrate(void){
-  volatile uint32_t *t=(volatile uint32_t*)0x300f0000U;
+  volatile uint32_t *t=(volatile uint32_t*)0x30380000U;
   uint32_t bad_got=0,bad_exp=0;unsigned bad_i=0,have_bad=0,start=0,len=0,best_start=0,best_len=0;unsigned ok[14];
   for(unsigned i=0;i<64;i++)t[i]=test_pat(i);
   /* Sample points in time order: step s on the rising edge, then step s on the falling edge (10 ns apart). */
@@ -228,6 +248,19 @@ static void sdram_calibrate(void){
   if(best_len){unsigned idx=best_start+(best_len-1)/2;unsigned s=4+idx/2,neg=idx&1;REG(52)=s|(neg<<4);}
   else{REG(52)=7;p_str("SDRAM TEST FAILED: word ");p_hex(bad_i,2);p_str(" read ");p_hex(bad_got,8);p_str(" expected ");p_hex(bad_exp,8);p_str("\n");}
 }
+/* Address-line check for the 4 MB window: one probe word per SDRAM byte-address bit 9..21 (the 13 row bits) plus the base.
+ * Any two aliasing probes mean a row bit does not reach the chip. Non-destructive: originals are saved and restored. */
+static void sdram_alias_test(void){
+  const uint32_t base=0x30380010U;volatile uint32_t *p[14];uint32_t save[14];unsigned bad=0;
+  p[0]=(volatile uint32_t*)base;
+  for(unsigned b=0;b<13;b++)p[b+1]=(volatile uint32_t*)(base^(1U<<(9+b)));
+  for(unsigned i=0;i<14;i++)save[i]=*p[i];
+  for(unsigned i=0;i<14;i++)*p[i]=0xa5000000U+i*0x010101U;
+  for(unsigned i=0;i<14;i++)if(*p[i]!=0xa5000000U+i*0x010101U)bad|=1U<<i;
+  for(unsigned i=0;i<14;i++)*p[i]=save[i];
+  if(bad){p_str("SDRAM ADDRESS TEST FAILED: ");p_hex(bad,4);p_str("\n");}
+  else p_str("SDRAM 4 MB ok\n");
+}
 void platform_init(void){
   ps2_reset();
   row=1;column=0;
@@ -235,6 +268,7 @@ void platform_init(void){
   terminal_rows=32;terminal_columns=80;pending_count=pending_read=report_length=0;terminal_size();
   for(unsigned i=0;i<2560;i++)TEXT[i]=' ';
   sdram_calibrate();
+  sdram_alias_test();
 }
 /* Story length in bytes written by the HPS loader; zero until a story is loaded. */
 unsigned platform_story_length(void){return REG(28);}

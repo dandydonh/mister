@@ -1,6 +1,6 @@
 # MiSTer Z-machine core
 
-A MiSTer FPGA core that plays Infocom-style Z-machine stories (versions 3 and 5). It is a PicoRV32 soft CPU running a C Z-machine interpreter, with 80x32 text output over HDMI (green phosphor, Unicode text). Saves go to `saves/Zork/` on the SD card.
+A MiSTer FPGA core that plays Infocom-style Z-machine stories (versions 3, 4, 5 and 6, including the pictures of Infocom's V6 games). It is a PicoRV32 soft CPU running a C Z-machine interpreter, with 80x32 text output over HDMI (green phosphor, Unicode text) and an optional 320x200 picture layer. Saves go to `saves/Zork/` on the SD card.
 
 ## Build
 
@@ -18,10 +18,29 @@ The interpreter firmware is already built into `rtl/fw0.hex` .. `rtl/fw3.hex`, s
 
 1. Copy the pre-compiled `Zork.rbf` from this repo (also attached to the Releases page) to your MiSTer SD card, for example in `_Other`. You can also build it yourself as above.
 2. Copy `boot3.rom` (also in this repo and attached to the release) to `games/Zork` on the SD card, next to your stories. It is the HDMI font file (see Unicode below); the core loads it by itself when it starts.
-3. Put story files (`.z3`, `.z5`, `.dat`) in `games/zork` on the SD card.
+3. Put story files (`.z3`, `.z4`, `.z5`, `.z6`, `.dat`) in `games/zork` on the SD card.
 4. Start the core and choose **Load Story** in the OSD.
 
-The core expects a MiSTer with an SDRAM module; the story is held in SDRAM (256 KB maximum).
+The core expects a MiSTer with an SDRAM module; the story is held in SDRAM (512 KB maximum).
+
+## Version 6 and pictures
+
+V6 stories (for example Zork Zero) use windows, margins, scrolling regions and pictures. The core implements the V6 window model in screen units of 1280 x 800 (a text cell is 16 x 25 units, one unit is a quarter of a picture pixel), so a game's pixel offsets, margins and picture sizes work as on a pixel display. Pictures come from a Blorb picture file (PNG pictures with the Infocom "adaptive palette" list) and are decoded by the firmware into a 320 x 200 picture layer that is shown behind the text at 4x width and 3.5x height. Text keeps its green phosphor colour; text over a picture is drawn dark where the cell is reverse video.
+
+To play a V6 story with pictures, load the picture file first and the story last (loading the story restarts the game):
+
+- In the OSD, choose **Load Pictures** and pick the `.blb` file, then **Load Story** and pick the `.z6` file, or
+- use a MiSTer launcher (`.mgl`) such as the one below, saved next to the core in `_Other` (use absolute paths; a relative path is resolved against the core's `games` folder):
+
+```
+<mistergamedescription>
+  <rbf>_Other/Zork</rbf>
+  <file delay="2" type="f" index="2" path="/media/fat/games/Zork/zork0.blb"/>
+  <file delay="2" type="f" index="0" path="/media/fat/games/Zork/zork0.z6"/>
+</mistergamedescription>
+```
+
+A V6 story without a picture file runs as a text game. Saving, restoring and undo work as in the other versions. Not implemented yet: mouse input, sound and the V6 font 3.
 
 ## Unicode
 
@@ -51,4 +70,4 @@ Other Z-machine stories (`.z3`, `.z5`, `.dat`) work too; add your own.
 
 ## Simulation
 
-`sim/` holds the Verilog testbenches and models used to check the SoC, video and save logic with Icarus Verilog. `tb5.v` loads the font file and a story through the real loader and dumps the text and glyph-cache RAM.
+`sim/` holds the Verilog testbenches and models used to check the SoC, video and save logic with Icarus Verilog. `tb5.v` loads the font file and a story through the real loader and dumps the text and glyph-cache RAM. `tb7.v` also loads a picture file, can type keys, and writes a composite frame of text and pictures (`sim/frame_tb7.ppm`); `tb_gfx.v` renders a test pattern through the picture layer.

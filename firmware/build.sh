@@ -10,7 +10,7 @@ mkdir -p build
 HOT_OPT="${HOT_OPT:--Os}"
 COMMON="${EXTRA_CFLAGS:-} -march=rv32im -mabi=ilp32 -ffreestanding -fno-builtin -ffunction-sections -fdata-sections -Wall -Wextra -Wno-misleading-indentation -nostdlib"
 objs=""
-for f in start.S fastcopy.c zmachine.c output.c unicode.c ps2.c screen.c storage.c platform.c; do
+for f in start.S fastcopy.c zmachine.c output.c unicode.c ps2.c screen.c storage.c platform.c gfx.c; do
   case $f in fastcopy.c) opt=-O1;; zmachine.c) opt=$HOT_OPT;; output.c|screen.c) opt=${HOT_OPT2:-$HOT_OPT};; *) opt=-Os;; esac
   o=build/${f%.*}.o
   "${p}gcc" $COMMON $opt -c firmware/$f -o $o
@@ -22,8 +22,8 @@ done
 python3 - <<'PY'
 from pathlib import Path
 b=Path('build/zork.bin').read_bytes()
-assert len(b)<=65536
-b=b.ljust(65536,b'\0')
+assert len(b)<=131072
+b=b.ljust(131072,b'\0')
 for l in range(4):
     Path(f'rtl/fw{l}.hex').write_text(''.join(f'{b[i+l]:02x}\n' for i in range(0,len(b),4)))
 PY
