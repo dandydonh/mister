@@ -5,8 +5,7 @@ incremental_db/
 output_files/
 greybox_tmp/
 simulation/
-*.rbf
-!/Zork.rbf
+sim/*.rbf
 *.sof
 *.rpt
 *.smsg
