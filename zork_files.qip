@@ -3,6 +3,7 @@ set_global_assignment -name VERILOG_FILE rtl/picorv32.v
 set_global_assignment -name VERILOG_FILE rtl/input_fifo.v
 set_global_assignment -name VERILOG_FILE rtl/text_video.v
 set_global_assignment -name VERILOG_FILE rtl/save_blk.v
+set_global_assignment -name VERILOG_FILE rtl/audio.v
 set_global_assignment -name VERILOG_FILE rtl/sdram.v
 set_global_assignment -name VERILOG_FILE rtl/zork_soc.v
 set_global_assignment -name SDC_FILE Zork.sdc

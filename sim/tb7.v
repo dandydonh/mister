@@ -13,10 +13,12 @@ module tb2;
   wire sd_rd,sd_wr,sd_ack,sd_buff_wr; wire [31:0] sd_lba; wire [13:0] sd_buff_addr; wire [7:0] sd_buff_dout,sd_buff_din;
   hps_sd_model hps(.clk(clk),.sd_rd(sd_rd),.sd_wr(sd_wr),.sd_lba(sd_lba),.sd_ack(sd_ack),.sd_buff_addr(sd_buff_addr),
     .sd_buff_dout(sd_buff_dout),.sd_buff_wr(sd_buff_wr),.sd_buff_din(sd_buff_din));
+  wire [15:0] aout; integer afd; reg [10:0] adiv=0; initial afd=$fopen("sim/audio_out.txt","w");
+  always @(posedge clk) begin adiv<=(adiv==11'd1041)?11'd0:adiv+1'b1; if(adiv==0) $fwrite(afd,"%0d\n",$signed(aout)); end
   reg key_push=0; reg [7:0] key_data=0;
   zork_soc soc(.clk(clk),.reset(reset),.key_push(key_push),.key_data(key_data),
     .load_active(load_active),.load_we(load_we),.load_addr(load_addr),.load_data(load_data),
-    .story_length(story_length),.load_count(load_count),.font_length(font_length),.pic_length(pic_length),.trap(trap),
+    .story_length(story_length),.load_count(load_count),.font_length(font_length),.pic_length(pic_length),.audio_out(aout),.trap(trap),
     .gfx_en(gfx_en_w),.gfx_addr(gfx_addr_w),.gfx_wdata(gfx_wdata_w),.gfx_we(gfx_we_w),.pal_addr(pal_addr_w),.pal_data(pal_data_w),.pal_we(pal_we_w),
     .text_addr(ta),.text_data(td),.text_write(tw),.text_read(tr),.g_addr(tga),.g_data(tgd),.g_write(tgw),
     .SDRAM_A(sa),.SDRAM_BA(sba),.SDRAM_DQ(sdq),.SDRAM_DQML(sdqml),.SDRAM_DQMH(sdqmh),.SDRAM_nCS(sncs),
@@ -79,14 +81,14 @@ module tb2;
     #(runms*1000000);
     if($value$plusargs("keys=%s",keys)) begin
       kn=0; for(kk=63;kk>=0;kk=kk-1) if(keys[kk*8 +: 8]!=0 && kn==0) kn=kk+1;
-      for(kk=kn-1;kk>=0;kk=kk-1) begin kc=keys[kk*8 +: 8]; if(kc=="_") kc=8'h0a; kp(send_code(kc)); #(60*1000000); end
+      for(kk=kn-1;kk>=0;kk=kk-1) begin kc=keys[kk*8 +: 8]; if(kc=="_") kc=8'h0a; if(kc=="~") kc=" "; kp(send_code(kc)); #(60*1000000); end
     end
     if(!$value$plusargs("settle=%d",settle)) settle=1500;
     #(settle*1000000);
     cap=1; wait(capdone);
     perr=0; for(i=0;i<plen;i=i+1) if(sdm.mem[(22'h200000+i)>>1][((i&1)*8)+:8]!==pic[i]) perr=perr+1;
     $display("PICTURE bytes=%0d mismatches=%0d",plen,perr);
-    $display("trap=%b SDRAM errors=%0d",trap,sdm.errors);
+    $display("trap=%b SDRAM errors=%0d",trap,sdm.errors); $fclose(afd);
     $writememh("sim/out_fb0.hex",v.fb0); $writememh("sim/out_fb1.hex",v.fb1); $writememh("sim/out_fb2.hex",v.fb2); $writememh("sim/out_fb3.hex",v.fb3); $writememh("sim/out_pal.hex",v.pal); $writememh("sim/out_text.hex",v.text); $writememh("sim/out_gram.hex",v.gram);
     $finish;
   end

@@ -27,6 +27,8 @@ int storage_picture_png(unsigned n,const volatile uint8_t **data,uint32_t *lengt
 /* 1 if picture n is in the Blorb's APal (adaptive palette) list. */
 int storage_picture_adaptive(unsigned n);
 int storage_picture_size(unsigned n,unsigned *width,unsigned *height);
+int storage_sound_loops(unsigned n);
+int storage_sound(unsigned n,uint32_t *addr,uint32_t *frames,uint32_t *rate,unsigned *bits);
 int storage_read(unsigned file, unsigned sector, uint8_t *data);
 int storage_write(unsigned bank, unsigned sector, const uint8_t *data);
 int storage_writable(uint32_t sector);

@@ -162,6 +162,43 @@ int storage_picture_size(unsigned n,unsigned *width,unsigned *height){
   }
   return 0;
 }
+/* Sound n -> SDRAM byte address (relative to 0x30000000) of an AIFF mono 8/16-bit sample, frame count and rate; 0 if absent/unsupported. */
+static unsigned pbe16(uint32_t o){return ((unsigned)pb[o]<<8)|pb[o+1];}
+int storage_sound(unsigned n,uint32_t *addr,uint32_t *frames,uint32_t *rate,unsigned *bits){
+  uint32_t ri=pict_index();if(!ri)return 0;
+  uint32_t count=pbe(ri+8);if(count>4096||ri+12+12*count>plen)return 0;
+  for(uint32_t i=0;i<count;i++){
+    uint32_t e=ri+12+12*i;
+    if(pbe(e)!=0x536e6420U||pbe(e+4)!=n)continue;   /* 'Snd ' */
+    uint32_t s=pbe(e+8);if(s+12>plen||pbe(s)!=0x464f524dU||pbe(s+8)!=0x41494646U)return 0;   /* FORM....AIFF */
+    uint32_t end=s+8+pbe(s+4);if(end>plen)end=plen;
+    unsigned ch=0,b=0;uint32_t fr=0,rt=0;
+    for(uint32_t p=s+12;p+8<=end;){
+      uint32_t t=pbe(p),l=pbe(p+4);
+      if(t==0x434f4d4dU&&p+26<=end){ /* COMM */
+        ch=pbe16(p+8);fr=pbe(p+10);b=pbe16(p+14);
+        unsigned ex=pbe16(p+16);uint32_t m=pbe(p+18);
+        if(ex>=16383+10&&ex<=16383+31)rt=m>>(16383+31-ex);else rt=0;
+      }else if(t==0x53534e44U&&p+16<=end){ /* SSND */
+        uint32_t off=pbe(p+8),d=p+16+off;
+        if(ch!=1||(b!=8&&b!=16)||!rt||d>end)return 0;
+        uint32_t room=(end-d)/(b/8);if(fr>room)fr=room;
+        *addr=(uint32_t)(pb-(const volatile uint8_t *)0x30000000U)+d;*frames=fr;*rate=rt;*bits=b;return fr!=0;
+      }
+      p+=8+l+(l&1);
+    }
+    return 0;
+  }
+  return 0;
+}
+/* Blorb 'Loop' chunk (V3 has no repeat operand): pairs (sound, repeats); returns the repeat count (0 = forever) or -1 if sound n does not loop. */
+int storage_sound_loops(unsigned n){
+  uint32_t a=find_chunk(0x4c6f6f70U);   /* Loop */
+  if(!a)return -1;
+  uint32_t cnt=pbe(a+4)/8;
+  for(uint32_t i=0;i<cnt&&a+8+8*i+8<=plen;i++)if(pbe(a+8+8*i)==n)return (int)pbe(a+12+8*i);
+  return -1;
+}
 int storage_read(unsigned file,unsigned sector,uint8_t *data){
   if(file==STORAGE_STORY||sector>=BANK_SECTORS)return 0;
   return raw_read((file-STORAGE_SAVE_A)*BANK_SECTORS+sector,data);

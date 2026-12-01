@@ -24,6 +24,8 @@ module sdram(
   input  wire [31:0] wdata,
   output reg  [31:0] rdata,
   output wire        done,
+  output wire        acc,        // pulses in the cycle a request is accepted
+
   output reg         ready       // initialisation complete
 );
   assign SDRAM_nCS=1'b0;
@@ -47,6 +49,7 @@ module sdram(
   reg [15:0] dq_in_n; always @(negedge clk) dq_in_n<=SDRAM_DQ;   // half-cycle-later sample point for calibration
   wire [15:0] samp=cap_r[4]?dq_in_n:dq_in;
     assign done=(st==S_DONE);
+  assign acc=(st==S_IDLE)&&refcnt<9'd370&&req&&!reset;
 
   always @(posedge clk) begin
     cmd(NOP);

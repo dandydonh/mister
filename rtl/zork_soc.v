@@ -26,6 +26,7 @@ module zork_soc #(parameter FAST_MUL=1) (input wire clk, reset,
  output wire [12:0] SDRAM_A, output wire [1:0] SDRAM_BA, inout wire [15:0] SDRAM_DQ,
  output wire SDRAM_DQML, SDRAM_DQMH, SDRAM_nCS, SDRAM_nCAS, SDRAM_nRAS, SDRAM_nWE, SDRAM_CKE,
  output wire load_wait,
+ output wire [15:0] audio_out,
  // hps_io virtual SD (save file)
  input wire img_mounted, input wire img_readonly, input wire [63:0] img_size,
  output wire sd_rd, output wire sd_wr, output wire [31:0] sd_lba, input wire sd_ack,
@@ -114,15 +115,20 @@ module zork_soc #(parameter FAST_MUL=1) (input wire clk, reset,
   wire ld_fall=ld_act_d&&!load_active;
   assign load_wait=ld_pend|(load_active&&load_we&&load_addr[1:0]==2'd3)|(ld_fall&&have_part);
   wire sd_done,sd_ready;wire [31:0] story_data;
-  wire sd_req=ld_pend|story_access;
-  wire [19:0] sd_waddr=ld_pend?ld_addr[21:2]:addr[21:2];
-  wire [3:0]  sd_wstrb=ld_pend?4'b1111:wstrb;
+  // requester priority: loader > audio > CPU; owner is latched when the controller accepts, so done goes only to its owner
+  wire a_req;wire [19:0] a_waddr;wire sd_acc;reg [1:0] own;wire sel_a=!ld_pend&&a_req;
+  always @(posedge clk)if(sd_acc)own<=ld_pend?2'd0:a_req?2'd1:2'd2;
+  wire sd_req=ld_pend|a_req|story_access;
+  wire [19:0] sd_waddr=ld_pend?ld_addr[21:2]:sel_a?a_waddr:addr[21:2];
+  wire [3:0]  sd_wstrb=ld_pend?4'b1111:sel_a?4'b0:wstrb;
   wire [31:0] sd_wdata=ld_pend?ld_word:wdata;
   sdram sdram0(.clk(clk),.reset(sdram_reset),.SDRAM_A(SDRAM_A),.SDRAM_BA(SDRAM_BA),.SDRAM_DQ(SDRAM_DQ),
     .SDRAM_DQML(SDRAM_DQML),.SDRAM_DQMH(SDRAM_DQMH),.SDRAM_nCS(SDRAM_nCS),.SDRAM_nCAS(SDRAM_nCAS),
     .SDRAM_nRAS(SDRAM_nRAS),.SDRAM_nWE(SDRAM_nWE),.SDRAM_CKE(SDRAM_CKE),
     .cap(sd_cap),.req(sd_req),.waddr(sd_waddr),.wstrb(sd_wstrb),.wdata(sd_wdata),.rdata(story_data),
-    .done(sd_done),.ready(sd_ready));
+    .done(sd_done),.acc(sd_acc),.ready(sd_ready));
+  wire a_dack=sd_done&&own==2'd1;wire c_done=sd_done&&own==2'd2;wire l_done=sd_done&&own==2'd0;
+  wire [31:0] au_rdata;
   // The SDRAM is initialised once at power-up, independent of the CPU reset (story data must survive it).
   reg [3:0] por=4'hf;always @(posedge clk)if(por)por<=por-1'b1;
   wire sdram_reset=(por!=0);
@@ -135,7 +141,7 @@ module zork_soc #(parameter FAST_MUL=1) (input wire clk, reset,
       if(load_addr[1:0]==2'd3&&!ld_pend)begin ld_pend<=1;ld_addr<=load_addr;ld_word<={load_data,asm};end
     end
     if(ld_fall&&have_part&&!ld_pend)begin ld_pend<=1;ld_addr<=last_addr;ld_word<={8'h00,asm};have_part<=0;end
-    if(ld_pend&&sd_done)ld_pend<=0;
+    if(ld_pend&&l_done)ld_pend<=0;
   end
   initial begin ld_pend=0;have_part=0;ld_act_d=0;asm=0;end
 
@@ -146,6 +152,8 @@ module zork_soc #(parameter FAST_MUL=1) (input wire clk, reset,
     .pop(io_access&&!wstrb&&addr[7:0]==16),.overflow(pover));
 
   // save-file block device: registers 36..48, buffer 0x200..0x3ff
+  wire au_we=io_access&&|wstrb&&addr[7:0]>=72&&addr[7:0]<=88;
+  audio aud(.clk(clk),.reset(reset),.we(au_we),.ra(addr[4:2]-3'd2),.wdata(wdata),.rdata(au_rdata),.req(a_req),.waddr(a_waddr),.dack(a_dack),.ddata(story_data),.out(audio_out));
   wire io_buf=io_access&&addr[15:9]==7'b0000001;
   wire io_reg=io_access&&!io_buf;
   wire [31:0] save_rdata,buf_rdata;
@@ -169,7 +177,7 @@ module zork_soc #(parameter FAST_MUL=1) (input wire clk, reset,
       else if(text_access)begin ready<=1;read_kind<=1;end
       else if(gram_access)begin ready<=1;read_kind<=2;end
       else if(gfx_access||pal_access)begin ready<=1;read_kind<=2;io_data<=0;end
-      else if(story_access)begin read_kind<=3;if(sd_done&&!ld_pend)ready<=1;end
+      else if(story_access)begin read_kind<=3;if(c_done&&!ld_pend)ready<=1;end
       else if(io_buf)begin ready<=1;read_kind<=4;end
       else begin
         ready<=1;read_kind<=2;io_data<=0;
@@ -182,6 +190,7 @@ module zork_soc #(parameter FAST_MUL=1) (input wire clk, reset,
           64:io_data<=pic_length;
           68:begin io_data<={31'b0,gfx_en_r};if(|wstrb)gfx_en_r<=wdata[0];end
           60:io_data<=ms_count;
+          72:io_data<=au_rdata;
           32:io_data<={24'b0,load_count};
           default:;
         endcase

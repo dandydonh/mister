@@ -29,6 +29,7 @@ static const struct compose_pair { uint8_t first,second;uint16_t value; } pairs[
  {'<','<',0xab},{'>','>',0xbb},{'!','!',0xa1},{'?','?',0xbf},{'e','=',0x20ac},
  {'-','-',0x2013},{'-','_',0x2014}
 };
+void snd_test_next(void);void snd_test_stop(void);
 static uint8_t down[32],consumed[32];
 static unsigned extended,released,pause_left,caps,mode,first,hex_value,hex_digits,hex_overflow;
 static int held(unsigned key){return (down[key/8]>>(key%8))&1;}
@@ -56,6 +57,7 @@ int ps2_key(unsigned scan) {
     consumed[key/8]|=mask;mode=1;first=0;return 0;
   }
   unsigned shift=held(0x12)||held(0x59),ctrl=held(0x14)||held(0x94);
+  if(!ext&&ctrl&&shift&&!was&&(scan==0x1b||scan==0x22)){consumed[key/8]|=mask;if(scan==0x1b)snd_test_next();else snd_test_stop();return 0;}   /* Ctrl+Shift+S / X: sound test */
   if(!ext&&scan==0x3c&&ctrl&&shift&&!was) {
     consumed[key/8]|=mask;mode=2;hex_value=hex_digits=hex_overflow=0;return 0;
   }

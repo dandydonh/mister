@@ -385,7 +385,8 @@ static void erase_input(unsigned len) {
 static void execute(void);
 static void call(uint16_t *args,unsigned count,int discard);
 /* Single call site of execute(): keeps it inlined here (firmware RAM is tight). */
-__attribute__((noinline)) static void run_until(int depth) { while(!stopped&&(depth<0||(int)vm.depth>depth))execute(); }
+static unsigned snd_routine,snd_seen,snd_test_once;static void snd_poll(void);
+__attribute__((noinline)) static void run_until(int depth) { while(!stopped&&(depth<0||(int)vm.depth>depth)){execute();if(snd_routine)snd_poll();} }
 /* Run a story timer routine to completion (nested); returns its result. */
 __attribute__((noinline)) static unsigned run_timer(unsigned routine) {
   unsigned depth=vm.depth;uint16_t args[1]={routine};
@@ -394,6 +395,40 @@ __attribute__((noinline)) static unsigned run_timer(unsigned routine) {
   run_until(depth);
   screen_flush();return timer_result;
 }
+/* ---- sound: RTL audio block at I/O 72..88 (square beeper + PCM from SDRAM) ---- */
+#define AREG(n) (*(volatile uint32_t *)(0x20000000U+(n)))
+static unsigned snd_inc(unsigned hz){return hz*85U+(hz*8993U)/10000U;}   /* hz*2^32/50e6 */
+static void snd_stop(void){AREG(72)=2;snd_routine=0;}
+static void snd_poll(void){
+  unsigned f=(AREG(72)>>8)&255;
+  if(f!=snd_seen){snd_seen=f;unsigned r=snd_routine;snd_routine=0;run_timer(r);}
+}
+static void snd_effect(unsigned num,unsigned eff,unsigned vol,unsigned routine,unsigned n){
+  if(n==0||num==1||num==2){ /* bleeps */
+    AREG(72)=2;AREG(76)=snd_inc(num==2?400:1000);AREG(84)=200;AREG(88)=1;AREG(72)=1|(8<<8);snd_routine=0;return;}
+  if(eff==3){if(AREG(72)&1)snd_stop();return;}
+  if(eff!=2)return;
+  unsigned reps=V5P?vol>>8:1;vol&=255;if(vol==0||vol>8)vol=8;if(!reps)reps=1;if(reps==255)reps=0;
+  if(!V5P){int lp=storage_sound_loops(num);if(lp>=0)reps=lp;}
+  if(snd_test_once)reps=1;   /* V3/V4: repeats come from the Blorb Loop chunk (0 = forever) */
+  uint32_t addr,frames,rate;unsigned bits;
+  snd_stop();
+  if(!storage_sound(num,&addr,&frames,&rate,&bits))return;
+  if(rate>48000)rate=48000;
+  AREG(76)=snd_inc(rate);AREG(80)=addr;AREG(84)=frames;AREG(88)=reps;
+  snd_seen=(AREG(72)>>8)&255;snd_routine=V5P?routine:0;
+  AREG(72)=1|((bits==16?2U:1U)<<2)|(vol<<8);
+}
+/* Ctrl+Shift+S (ps2.c): audition the Blorb sounds 3..18 one at a time (once each, no game involved); Ctrl+Shift+X stops. */
+static unsigned snd_test_n=2;
+void snd_test_next(void){
+  for(unsigned t=0;t<17;t++){
+    snd_test_n=snd_test_n>=18?3:snd_test_n+1;
+    uint32_t a,f,r;unsigned b;
+    if(storage_sound(snd_test_n,&a,&f,&r,&b)){snd_test_once=1;snd_effect(snd_test_n,2,8,0,2);snd_test_once=0;return;}
+  }
+}
+void snd_test_stop(void){snd_stop();}
 static int read_line(unsigned text,unsigned parse,unsigned time,unsigned routine) {
   unsigned interval=routine?time*100:0;int aborted=0;
   console_input_begin();title_stop();if(version==3)status();unsigned len=0,max=rb(text),escape=0,draft_length=0,recalled=0;
@@ -583,10 +618,10 @@ static void restart(void) {
   objects=rw(10);globals=rw(12);dictionary=rw(8);abbreviations=rw(24);vm.pc=rw(6);vm.random=0x12345678;
   routine_off=version==6?8U*rw(40):0;string_off=version==6?8U*rw(42):0;
   if(version==6){vm.pc=packed_r(rw(6))+1;} /* start = packed main routine: skip its locals count (locals start at 0, a return from main stops) */
-  dynamic_memory[1]=SCR?0x90:(dynamic_memory[1]&~0x70); /* status available, split unavailable, variable pitch unavailable */
+  dynamic_memory[1]=SCR?0xb0:(dynamic_memory[1]&~0x70); /* + sound effects available */ /* status available, split unavailable, variable pitch unavailable */
   dynamic_memory[17]&=~1; /* No transcript file backend. */
-  reset_streams();
-  if(SCR){wb(30,6);wb(31,'A');wb(32,32);wb(33,80);if(V5P){ww(34,version==6?1280:80);ww(36,version==6?800:32);wb(38,version==6?25:1);wb(39,version==6?16:1);wb(44,2);wb(45,9);ww(50,0x0100);wb(17,(rb(17)&~0xe8)|16|(version==6&&storage_pictures()?8:0));}}
+  reset_streams();snd_stop();
+  if(SCR){wb(30,6);wb(31,'A');wb(32,32);wb(33,80);if(V5P){ww(34,version==6?1280:80);ww(36,version==6?800:32);wb(38,version==6?25:1);wb(39,version==6?16:1);wb(44,2);wb(45,9);ww(50,0x0100);wb(17,(rb(17)&~0x68)|16|(version==6&&storage_pictures()?8:0));}}
   title_restart();output_window=0;split_lines=0;stopped=0;undo_size=0;if(SCR){screen_reset();if(version==6){v6_nl_hook=nl_interrupt;v6_reset();}
   if(version==6)gfx_init();screen.pc_graphics=story(2)==0&&story(3)==57&&story(18)=='8'&&story(19)=='7'&&story(20)=='1'&&story(21)=='2'&&story(22)=='2'&&story(23)=='1'&&story(28)==0xc5&&story(29)==0xad;}
 }
@@ -658,7 +693,8 @@ static void execute(void) {
     case 19:output_stream(sx,y,n);break;
     case 13:screen_erase(sx);break;case 14:if(x==1)screen_erase_line();break;case 15:if(version==6){if(sx<0)break;v6_cursor(n>2?a[2]:8,x,y);}else screen_cursor(x,y);break; /* V6: y -1/-2 = cursor off/on (ignored); positions clamp to the 80x32 grid */
     case 16:screen_flush();if(version==6){const struct v6win *w=V6W(0xFFFD);ww(x,w->p[4]);ww(x+2,w->p[5]);}else{ww(x,screen.row[screen.window]+1);ww(x+2,screen.col[screen.window]+1);}break;
-    case 17:screen_style(x);break;case 18:screen_flush();screen.buffer=x!=0;break;case 20:case 21:break;
+    case 17:screen_style(x);break;case 18:screen_flush();screen.buffer=x!=0;break;case 20:break;
+    case 21:snd_effect(n?x:0,n>1?y:2,n>2?a[2]:8,n>3?a[3]:0,n);break;
     case 22:{
       unsigned iv=n>2?a[1]*100:0,rt=n>2?a[2]:0;if(!rt)iv=0;
       for(;;) {
