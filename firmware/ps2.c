@@ -30,7 +30,8 @@ static const struct compose_pair { uint8_t first,second;uint16_t value; } pairs[
  {'-','-',0x2013},{'-','_',0x2014}
 };
 void snd_test_next(void);void snd_test_stop(void);
-static uint8_t down[32],consumed[32];
+static uint8_t down[32],consumed[32];static unsigned menu_keys;
+void ps2_menu_enable(int on){menu_keys=on?1:0;}
 static unsigned extended,released,pause_left,caps,mode,first,hex_value,hex_digits,hex_overflow;
 static int held(unsigned key){return (down[key/8]>>(key%8))&1;}
 void ps2_reset(void) {
@@ -61,12 +62,13 @@ int ps2_key(unsigned scan) {
   if(!ext&&scan==0x3c&&ctrl&&shift&&!was) {
     consumed[key/8]|=mask;mode=2;hex_value=hex_digits=hex_overflow=0;return 0;
   }
-  unsigned c=ext?(scan==0x5a?13:scan==0x75?KEY_UP:scan==0x72?KEY_DOWN:0):keymap[scan];
+  if(menu_keys&&!mode&&!ext&&scan==0x09)return KEY_MENU;
+  unsigned c=ext?(scan==0x5a?13:scan==0x75?KEY_UP:scan==0x72?KEY_DOWN:(menu_keys&&scan==0x6b)?KEY_LEFT:(menu_keys&&scan==0x74)?KEY_RIGHT:0):keymap[scan];
   if(!c)return 0;
   if(c>='a'&&c<='z'){if(!!shift^caps)c-=32;}
   else if(shift){const char *normal="1234567890-=[];'/.,`",*upper="!@#$%^&*()_+{}:\"?><~";
     for(unsigned i=0;normal[i];i++)if(c==(unsigned char)normal[i]){c=upper[i];break;}if(c==92)c='|';}
-  if(!mode)return c==27?0:(c==KEY_UP||c==KEY_DOWN?(int)c:character(c));
+  if(!mode)return c==27?0:(c>=0x110000?(int)c:character(c));
   consumed[key/8]|=mask;
   if(was)return 0;
   if(c==27){mode=first=0;return 0;}

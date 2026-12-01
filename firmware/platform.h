@@ -2,7 +2,7 @@
 #define PLATFORM_H
 #include <stdint.h>
 /* Key events must not overlap Unicode scalar values such as U+0100. */
-enum { KEY_UP=0x110000, KEY_DOWN=0x110001, KEY_TIMEOUT=0x110002, KEY_CLICK=0x110003 };
+enum { KEY_UP=0x110000, KEY_DOWN=0x110001, KEY_TIMEOUT=0x110002, KEY_CLICK=0x110003, KEY_LEFT=0x110004, KEY_RIGHT=0x110005, KEY_MENU=0x110006 };   /* LEFT/RIGHT/MENU (F10) only when ps2_menu_enable(1) */
 /* Mouse (rtl/mouse.v): enable shows the pointer and makes left clicks arrive as KEY_CLICK. Positions are pixels in the 1280x704 text area. */
 void platform_mouse_enable(int on);
 void platform_mouse_pos(unsigned *x,unsigned *y,unsigned *buttons);

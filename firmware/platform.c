@@ -152,6 +152,9 @@ void display_pull_in(unsigned last) {
     for(unsigned c=lo[r];c<=hi[r];c++){TEXT[r*80+c-shift]=TEXT[r*80+c];TEXT[r*80+c]=' ';}}
   display_row=display_col=99;
 }
+/* Copy 'n' whole text rows out of / back into the text layer (menu overlay). */
+void display_save(unsigned r,unsigned n,uint32_t *buf){for(unsigned i=0;i<n*80&&r*80+i<2560;i++)buf[i]=TEXT[r*80+i];}
+void display_restore(unsigned r,unsigned n,const uint32_t *buf){for(unsigned i=0;i<n*80&&r*80+i<2560;i++)TEXT[r*80+i]=buf[i];display_row=display_col=99;}
 void display_clear_rect(unsigned top,unsigned left,unsigned height,unsigned width) {
   for(unsigned r=top;r<top+height&&r<32;r++)for(unsigned c=left;c<left+width&&c<80;c++)TEXT[r*80+c]=' ';
   display_row=display_col=99;

@@ -36,6 +36,7 @@ module tb2;
   function [7:0] send_code; input [7:0] ch; begin case(ch) "a": send_code = 8'h1c; "b": send_code = 8'h32; "c": send_code = 8'h21; "d": send_code = 8'h23; "e": send_code = 8'h24; "f": send_code = 8'h2b; "g": send_code = 8'h34; "h": send_code = 8'h33; "i": send_code = 8'h43; "j": send_code = 8'h3b; "k": send_code = 8'h42; "l": send_code = 8'h4b; "m": send_code = 8'h3a; "n": send_code = 8'h31; "o": send_code = 8'h44; "p": send_code = 8'h4d; "q": send_code = 8'h15; "r": send_code = 8'h2d; "s": send_code = 8'h1b; "t": send_code = 8'h2c; "u": send_code = 8'h3c; "v": send_code = 8'h2a; "w": send_code = 8'h1d; "x": send_code = 8'h22; "y": send_code = 8'h35; "z": send_code = 8'h1a; " ": send_code = 8'h29; 8'h0a: send_code = 8'h5a; default: send_code=8'h29; endcase end endfunction
   always @(posedge clk) if(soc.valid&&!soc.ready&&soc.addr==32'h20000014&&|soc.wstrb) $write("%c",soc.wdata[7:0]);
   task kp; input [7:0] code; begin @(posedge clk); key_push<=1; key_data<=code; @(posedge clk); key_push<=0; @(posedge clk); key_push<=1; key_data<=8'hF0; @(posedge clk); key_data<=code; @(posedge clk); key_push<=0; end endtask reg [1023:0] fname,ffname; integer runms; integer settle; integer mx,my,mdx,mdy,sx,sy;
+  task kpe; input [7:0] code; begin @(posedge clk); key_push<=1; key_data<=8'hE0; @(posedge clk); key_data<=code; @(posedge clk); key_push<=0; @(posedge clk); key_push<=1; key_data<=8'hE0; @(posedge clk); key_data<=8'hF0; @(posedge clk); key_data<=code; @(posedge clk); key_push<=0; end endtask
   task load_font; begin
     reset<=1; load_active=1;
     for(i=0;i<flen;i=i+1) begin @(posedge clk); while(load_wait) @(posedge clk); load_addr<=22'h300000+i; load_data<=fnt[i]; load_we<=1; @(posedge clk); load_we<=0; end
@@ -84,7 +85,7 @@ module tb2;
     #(runms*1000000);
     if($value$plusargs("keys=%s",keys)) begin
       kn=0; for(kk=63;kk>=0;kk=kk-1) if(keys[kk*8 +: 8]!=0 && kn==0) kn=kk+1;
-      for(kk=kn-1;kk>=0;kk=kk-1) begin kc=keys[kk*8 +: 8]; if(kc=="_") kc=8'h0a; if(kc=="~") kc=" "; kp(send_code(kc)); #(60*1000000); end
+      for(kk=kn-1;kk>=0;kk=kk-1) begin kc=keys[kk*8 +: 8]; if(kc=="_") kc=8'h0a; if(kc=="~") kc=" "; if(kc==".") #(1000*1000000); else if(kc=="^") kp(8'h09); else if(kc=="|") kpe(8'h72); else kp(send_code(kc)); #(60*1000000); end
     end
     if($value$plusargs("mx=%d",mx) && $value$plusargs("my=%d",my)) begin
       mdx=mx-640; mdy=-(my-352);   // PS/2: +dy is up

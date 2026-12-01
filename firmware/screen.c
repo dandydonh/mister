@@ -82,6 +82,16 @@ static void v6_newline(struct v6win *w) {
     } else w->p[4]=1;
   } else w->p[4]+=UH;
 }
+/* Font 3 (Infocom's character-graphics font, Z-spec 16.1) drawn with Unicode box-drawing / block / arrow glyphs from the glyph cache. Entries are for
+ * ASCII 33..126; 0 = leave the character alone (the runes 'a'..'z' have no glyphs in the font file). */
+static const uint16_t font3_tab[94]={
+ 0x2190,0x2192,0x2571,0x2572,0x0020,0x2500,0x2500,0x2502,0x2502,0x2534,0x252C,0x251C,0x2524,0x2514,0x250C,0x2510,   /* 33..48 */
+ 0x2518,0x2514,0x250C,0x2510,0x2518,0x2588,0x2580,0x2584,0x258C,0x2590,0x2584,0x2580,0x258C,0x2590,0x259D,0x2597,   /* 49..64 */
+ 0x2596,0x2598,0x259D,0x2597,0x2596,0x2598,0x00B7,0x00B7,0x00B7,0x00B7,0x2594,0x2581,0x258F,0x2595,0x2550,0x258F,   /* 65..80 */
+ 0x258E,0x258D,0x258C,0x258B,0x258A,0x2589,0x2588,0x2502,0x2502,0x2573,0x253C,0x2191,0x2193,0x2191,0x25A1,0,       /* 81..96 */
+ 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,                                                          /* 97..122 */
+ 0x2592,0x2593,0x2592,0x2593                                                                                  /* 123..126 */
+};
 static void v6_glyph(int c,unsigned width) {
   struct v6win *w=CW();
   if(c==8){if(w->p[5]>w->p[6]+1)w->p[5]-=UW;if(w->p[5]<w->p[6]+1)w->p[5]=w->p[6]+1;v6_sync(1);return;}
@@ -97,7 +107,8 @@ static void v6_glyph(int c,unsigned width) {
   if(w->p[4]>=1&&w->p[4]+UH-1<=w->p[2]&&w->p[5]>=1&&w->p[5]<=w->p[3]){unsigned col=cursor_col(w);
     /* text positioned past the window's right edge (Shogun right-aligns its status numbers at the edge) lands in the last cell that fits, not over the border */
     if(w->p[3]>=2*UW){unsigned last=(w->p[1]-1+w->p[3]-w->p[7])/UW;if(last&&col>=last)col=last-1;}
-    display_cell(cursor_row(w),col,c,screen.style&1);}
+    int g=c;if(w->p[12]==3&&c>32&&c<127&&font3_tab[c-33])g=font3_tab[c-33];
+    display_cell(cursor_row(w),col,g,screen.style&1);}
   w->p[5]+=UW*width;v6_sync(0);
 }
 void screen_reset(void) {

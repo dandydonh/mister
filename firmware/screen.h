@@ -41,6 +41,8 @@ void display_scroll(unsigned top);
 void display_clear(unsigned first,unsigned last);
 void display_move(unsigned row,unsigned col);
 void display_pull_in(unsigned last);
+void display_save(unsigned r,unsigned n,uint32_t *buf);
+void display_restore(unsigned r,unsigned n,const uint32_t *buf);
 void display_clear_rect(unsigned top,unsigned left,unsigned height,unsigned width);
 void display_scroll_rect(unsigned top,unsigned left,unsigned height,unsigned width,int lines);
 #endif

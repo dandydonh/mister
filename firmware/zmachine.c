@@ -5,6 +5,7 @@
 #include "gfx.h"
 #include "unicode.h"
 #include "fastcopy.h"
+#include "ps2.h"
 #define STACK_MAX 2048
 #define FRAME_MAX 96
 #define V5P (version>=5) /* V5, V6: header extension, custom alphabet, aread/EXT opcodes, stored read result */
@@ -433,6 +434,69 @@ static int click_code(void){
   if(dbl&&term_has(253)){have=0;return 253;}
   have=1;last_ms=now;lx=x;ly=y;return 254;
 }
+/* ---- V6 menus: make_menu (EXT 27) defines menus 3..6; F10 or a right click opens them, a choice is delivered as key code 252 and
+ * read_mouse's menu word = (menu number << 8) | item number. Drawn over the top text rows, which are restored afterwards. ---- */
+#define MENUS 4
+#define MENU_ITEMS 8
+#define MENU_LEN 24
+#define MENU_ITEM_BASE 1
+struct gmenu { uint8_t used,count;char title[MENU_LEN+1];char item[MENU_ITEMS][MENU_LEN+1]; };
+static struct gmenu gm[MENUS];static unsigned menu_word;static uint32_t menu_save[80*(MENU_ITEMS+1)];
+static unsigned menus_in_use(void){unsigned n=0;for(unsigned i=0;i<MENUS;i++)n+=gm[i].used;return n;}
+static void menu_text(unsigned addr,char *dst){unsigned n=rb(addr),i;if(n>MENU_LEN)n=MENU_LEN;for(i=0;i<n;i++){unsigned c=rb(addr+1+i);dst[i]=(c>=32&&c<127)?c:'?';}dst[i]=0;}
+static unsigned slen(const char *s){unsigned n=0;while(s[n])n++;return n;}
+static int make_menu(unsigned num,unsigned tbl){
+  if(num<3||num>=3+MENUS)return 0;
+  struct gmenu *m=&gm[num-3];
+  if(!tbl){m->used=0;return 1;}
+  unsigned cnt=rw(tbl);if(cnt<1||cnt>MENU_ITEMS+1)return 0;
+  menu_text(rw(tbl+2),m->title);
+  for(unsigned i=1;i<cnt;i++)menu_text(rw(tbl+2+2*i),m->item[i-1]);
+  m->count=cnt-1;m->used=1;return 1;
+}
+static void menu_put(unsigned r,unsigned c,const char *s,unsigned inv){for(;*s&&c<80;s++,c++)display_cell(r,c,*s,inv);}
+static int menu_open(void) {
+  unsigned order[MENUS],nm=0,cur=0,sel=0,tcol[MENUS],dc=0,dw=0;int result=0;
+  for(unsigned i=0;i<MENUS;i++)if(gm[i].used)order[nm++]=i;
+  if(!nm)return 0;
+  screen_flush();console_key_deadline(0,0);   /* the game's input timer is paused while the menu is open */
+  display_save(0,MENU_ITEMS+1,menu_save);
+  for(;;) {
+    display_restore(0,MENU_ITEMS+1,menu_save);
+    for(unsigned c=0;c<80;c++)display_cell(0,c,' ',1);
+    unsigned col=1;
+    for(unsigned k=0;k<nm;k++){tcol[k]=col;menu_put(0,col,gm[order[k]].title,k==cur?0:1);col+=slen(gm[order[k]].title)+2;}
+    const struct gmenu *m=&gm[order[cur]];
+    dw=0;for(unsigned i=0;i<m->count;i++){unsigned l=slen(m->item[i]);if(l>dw)dw=l;}
+    dw+=4;dc=tcol[cur]>0?tcol[cur]-1:0;if(dc+dw>80)dc=80-dw;
+    for(unsigned i=0;i<m->count;i++){
+      for(unsigned c=dc;c<dc+dw;c++)display_cell(i+1,c,' ',i==sel?0:1);
+      if(i==sel)display_cell(i+1,dc+1,'>',0);
+      menu_put(i+1,dc+2,m->item[i],i==sel?0:1);
+    }
+    int k=unicode_key();
+    while(k==KEY_TIMEOUT)k=unicode_key();
+    if(k==KEY_UP){sel=sel?sel-1:m->count-1;}
+    else if(k==KEY_DOWN){sel=sel+1<m->count?sel+1:0;}
+    else if(k==KEY_LEFT){cur=cur?cur-1:nm-1;sel=0;}
+    else if(k==KEY_RIGHT){cur=cur+1<nm?cur+1:0;sel=0;}
+    else if(k==13||k=='\n'){menu_word=((order[cur]+3)<<8)|(sel+MENU_ITEM_BASE);result=1;break;}
+    else if(k==KEY_MENU||k==8||k==27)break;
+    else if(k==KEY_CLICK){
+      unsigned x,y;platform_mouse_click(&x,&y);unsigned col2=x/16,row=y/22;
+      if(platform_mouse_click_button()!=1)break;
+      if(row>=1&&row<=m->count&&col2>=dc&&col2<dc+dw){menu_word=((order[cur]+3)<<8)|(row-1+MENU_ITEM_BASE);result=1;break;}
+      int hit=-1;for(unsigned t=0;t<nm;t++)if(row==0&&col2+1>=tcol[t]&&col2<tcol[t]+slen(gm[order[t]].title)+1)hit=t;
+      if(hit>=0){cur=hit;sel=0;continue;}
+      break;
+    }
+  }
+  display_restore(0,MENU_ITEMS+1,menu_save);
+  v6_select();
+  return result;
+}
+/* the keys that open the menu: F10, or the right button while menus exist */
+static int menu_trigger(int key){return version==6&&menus_in_use()&&(key==KEY_MENU||(key==KEY_CLICK&&platform_mouse_click_button()==2));}
 /* ---- sound: RTL audio block at I/O 72..88 (square beeper + PCM from SDRAM) ---- */
 #define AREG(n) (*(volatile uint32_t *)(0x20000000U+(n)))
 static unsigned snd_inc(unsigned hz){return hz*85U+(hz*8993U)/10000U;}   /* hz*2^32/50e6 */
@@ -508,6 +572,8 @@ static int read_line(unsigned text,unsigned parse,unsigned time,unsigned routine
       for(unsigned i=0;i<len;i++){wb(text+offset+i,(uint8_t)source[i]);input_echo((uint8_t)source[i]);}
       recalled=c==KEY_UP;continue;
     }
+    if(menu_trigger(c)){if(menu_open()&&term_has(252)){click_done=252;break;}continue;}
+    if(c==KEY_LEFT||c==KEY_RIGHT||c==KEY_MENU)continue;
     if(c==KEY_CLICK){if(version==6&&click_terminates()&&click_accept()){click_done=click_code();break;}continue;}
     if(c=='\r'||c=='\n')break;
     if(c==8||c==127){if(len){len--;clear_story_input();for(unsigned i=0;i<len;i++)input_echo(rb(text+offset+i));}continue;}
@@ -661,7 +727,8 @@ static void restart(void) {
   dynamic_memory[1]=SCR?0xb0:(dynamic_memory[1]&~0x70); /* + sound effects available */ /* status available, split unavailable, variable pitch unavailable */
   dynamic_memory[17]&=~1; /* No transcript file backend. */
   reset_streams();snd_stop();
-  if(SCR){wb(30,6);wb(31,'A');wb(32,32-((SCR&&version!=6)?1:0));wb(33,80);if(V5P){ww(34,version==6?1280:80);ww(36,version==6?800:31);wb(38,version==6?25:1);wb(39,version==6?16:1);wb(44,2);wb(45,9);ww(50,0x0100);mouse_req=version==6&&(rb(17)&0x20)!=0;mouse_win=-1;platform_mouse_enable(mouse_req);wb(17,(rb(17)&~(mouse_req?0x48:0x68))|16|(version==6&&storage_pictures()?8:0));}}
+  {unsigned wm=version==6&&(rb(16)&1);for(unsigned i=0;i<MENUS;i++)gm[i].used=0;menu_word=0;ps2_menu_enable(wm);}   /* a story that wants menus is told it runs on a Macintosh (interpreter 3), as its menu code expects */
+  if(SCR){wb(30,(version==6&&(rb(16)&1))?3:6);wb(31,'A');wb(32,32-((SCR&&version!=6)?1:0));wb(33,80);if(V5P){ww(34,version==6?1280:80);ww(36,version==6?800:31);wb(38,version==6?25:1);wb(39,version==6?16:1);wb(44,2);wb(45,9);ww(50,0x0100);mouse_req=version==6&&(rb(17)&0x20)!=0;mouse_win=-1;platform_mouse_enable(mouse_req);wb(17,(rb(17)&~(mouse_req?0x48:0x68))|16|(version==6&&storage_pictures()?8:0));}}
   title_restart();output_window=0;split_lines=0;stopped=0;undo_size=0;display_bar=(SCR&&version!=6)?1:0;if(SCR){screen_reset();if(display_bar)title_bar();if(version==6){v6_nl_hook=nl_interrupt;v6_reset();}
   if(version==6)gfx_init();screen.pc_graphics=story(2)==0&&story(3)==57&&story(18)=='8'&&story(19)=='7'&&story(20)=='1'&&story(21)=='2'&&story(22)=='2'&&story(23)=='1'&&story(28)==0xc5&&story(29)==0xad;}
 }
@@ -741,6 +808,8 @@ static void execute(void) {
         if(iv)console_key_deadline(1,platform_ms()+iv);
         unsigned key=unicode_key();
         if(key==KEY_TIMEOUT){console_key_deadline(0,0);if(run_timer(rt)){v=0;break;}continue;}
+        if(menu_trigger(key)){if(menu_open()){v=252;break;}continue;}
+        if(key==KEY_LEFT||key==KEY_RIGHT||key==KEY_MENU)continue;
         if(key==KEY_CLICK){if(version==6&&click_accept()){v=click_code();break;}continue;}
         if(key==27){unsigned c=unicode_key();v=27;if(c=='['||c=='O'){do{c=unicode_key();}while(c>=0x30&&c<0x40);v=c=='A'?129:c=='B'?130:c=='D'?131:c=='C'?132:27;}break;}
         if(key==10||key==13){v=13;break;}
@@ -763,7 +832,8 @@ static void execute(void) {
     case 1:if(n){store(0);break;}if(restore_game())store(2);else store(0);break;
     case 2:store(sy>=0?(y<16?x<<y:0):(sy>-16?x>>-sy:0));break;
     case 3:store(sy>=0?(y<16?x<<y:0):(sy>-16?sx>>-sy:(sx<0?65535:0)));break;
-    case 4:screen_flush();v=screen.font;if(x==1||x==4){screen.font=x;store(v);}else store(x?0:v);break;
+    case 4:screen_flush();if(version==6){struct v6win *w=V6W(0xFFFD);v=w->p[12];if(!x)store(v);else if(x==1||x==3||x==4){w->p[12]=x;store(v);}else store(0);break;}   /* V6: font is a window property; font 3 = character graphics */
+      v=screen.font;if(x==1||x==4){screen.font=x;store(v);}else store(x?0:v);break;
     case 9:undo_size=snapshot_size();for(unsigned i=0;i<undo_size;i+=512){unsigned k=undo_size-i;if(k>512)k=512;snapshot_read(i,sector_buf,k);copy_in(undo_image+i,sector_buf,k);}store(1);break;
     case 10:if(!undo_size){store(0);break;}for(unsigned i=0;i<undo_size;i+=512){unsigned k=undo_size-i;if(k>512)k=512;copy_out(sector_buf,undo_image+i,k);snapshot_write(i,sector_buf,k);}undo_size=0;store(2);display_move(screen.row[screen.window],screen.col[screen.window]);break;
     case 11:unicode_out(x);break;case 12:store(unicode_printable(x)?1|(unicode_zscii(x)?2:0):0);break;
@@ -789,10 +859,10 @@ break;} /* get_wind_prop */
     case 25:{struct v6win *w=V6W(x);if(y<18)w->p[y]=a[2];break;} /* put_wind_prop */
     case 21:if(n>1){unsigned size=rw(y)+x;ww(y,size);}else{if(vm.sp<x)fatal("stack underflow");vm.sp-=x;}break; /* pop_stack */
     case 24:{unsigned size=rw(y);if(size){ww(y+2U*size,x);ww(y,size-1);}branch(size!=0);break;} /* push_stack */
-    case 22:{unsigned px,py,b,ux,uy;platform_mouse_pos(&px,&py,&b);mouse_units(px,py,&ux,&uy);ww(x,uy);ww(x+2,ux);ww(x+4,b);ww(x+6,0);break;} /* read_mouse: y, x, buttons, menu */
+    case 22:{unsigned px,py,b,ux,uy;platform_mouse_pos(&px,&py,&b);mouse_units(px,py,&ux,&uy);ww(x,uy);ww(x+2,ux);ww(x+4,b);ww(x+6,menu_word);break;} /* read_mouse: y, x, buttons, menu word */
     case 23:mouse_win=(x==0xFFFF)?-1:(int)(V6W(x)-v6w);break; /* mouse_window */
     case 28:break; /* picture_table */
-    case 27:branch(0);break; /* make_menu: none */
+    case 27:branch(make_menu(x,y));break; /* make_menu number table */
     default:bad_op(4,op);
   }
 }
