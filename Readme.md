@@ -40,7 +40,24 @@ To play a V6 story with pictures, load the picture file first and the story last
 </mistergamedescription>
 ```
 
-A V6 story without a picture file runs as a text game. Saving, restoring and undo work as in the other versions. Not implemented yet: mouse input, sound and the V6 font 3.
+A V6 story without a picture file runs as a text game. Saving, restoring and undo work as in the other versions. Not implemented yet: the V6 font 3.
+
+## Mouse
+
+V6 stories that use the mouse (for example the compass in Zork Zero) work with a USB mouse. The core draws an arrow pointer over the display, clamped to the screen, and passes the left button and click position to the game. Mouse input is only enabled for V6 stories. Not implemented: double-click, the right button and menus.
+
+## Sound
+
+The core has audio output (HDMI and analog) with a square-wave beeper and a PCM sample player that streams from SDRAM.
+
+- Stories use the Z-machine `sound_effect` opcode. V3 bleeps and V5 repeat counts, volume and the finished-routine are handled by the interpreter.
+- Sound samples come from the `Snd ` resources of a Blorb file. Load the `.blb` with **Load Pictures** before the story, or from a `.mgl` as above (the Blorb is index 2, loaded first). Mono 8-bit and 16-bit AIFF samples are supported; Ogg and MOD sounds are not. Blorb `Loop` chunks set the repeat counts for V3 and V4 stories.
+- Check the Blorb release against the story: the sound numbers only match the release the Blorb was made for (for example, Lurking Horror release 221 with its `.blb`).
+- Test hotkeys: **Ctrl+Shift+S** plays the next sound in the Blorb (sounds 3 to 18, once each), **Ctrl+Shift+X** stops it.
+
+## Title bar
+
+V3 stories have their own status line. V4 and V5 stories do not, so the core reserves row 0 for an inverse-video title bar and tells the game it has 31 rows. The title comes from a built-in table of story serial numbers (Infocom and several other known stories), then from the story's opening banner, and finally falls back to "Release N / Serial S". Stories that draw their own status line (Mars, for example) show it below the title bar. V6 stories use all rows.
 
 ## Unicode
 
