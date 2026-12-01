@@ -417,10 +417,21 @@ static int click_accept(void){
   return 1;
 }
 /* A click ends input only if the story's terminating-characters table (header 0x2E) lists 254 (or 255 = any). */
-static int click_terminates(void){
+static int term_has(unsigned code){
   unsigned t=rw(46);if(!t)return 0;
-  for(unsigned i=0;t+i<storage_story_size()&&i<64;i++){unsigned c=rb(t+i);if(!c)break;if(c==254||c==255)return 1;}
+  for(unsigned i=0;t+i<storage_story_size()&&i<64;i++){unsigned c=rb(t+i);if(!c)break;if(c==code||c==255)return 1;}
   return 0;
+}
+static int click_terminates(void){return term_has(254);}
+/* Character code for an accepted click: 254 single; 253 for a second left click within 500 ms and 24 px of the previous one when the story lists 253
+   (otherwise it is just another single click). A right click is a single click (read_mouse reports the right button bit). */
+static int click_code(void){
+  static uint32_t last_ms;static unsigned lx,ly;static int have;
+  unsigned x,y;platform_mouse_click(&x,&y);uint32_t now=platform_ms();
+  if(platform_mouse_click_button()!=1){have=0;return 254;}
+  int dbl=have&&(now-last_ms)<500&&(x>lx?x-lx:lx-x)<=24&&(y>ly?y-ly:ly-y)<=24;
+  if(dbl&&term_has(253)){have=0;return 253;}
+  have=1;last_ms=now;lx=x;ly=y;return 254;
 }
 /* ---- sound: RTL audio block at I/O 72..88 (square beeper + PCM from SDRAM) ---- */
 #define AREG(n) (*(volatile uint32_t *)(0x20000000U+(n)))
@@ -497,14 +508,14 @@ static int read_line(unsigned text,unsigned parse,unsigned time,unsigned routine
       for(unsigned i=0;i<len;i++){wb(text+offset+i,(uint8_t)source[i]);input_echo((uint8_t)source[i]);}
       recalled=c==KEY_UP;continue;
     }
-    if(c==KEY_CLICK){if(version==6&&click_terminates()&&click_accept()){click_done=1;break;}continue;}
+    if(c==KEY_CLICK){if(version==6&&click_terminates()&&click_accept()){click_done=click_code();break;}continue;}
     if(c=='\r'||c=='\n')break;
     if(c==8||c==127){if(len){len--;clear_story_input();for(unsigned i=0;i<len;i++)input_echo(rb(text+offset+i));}continue;}
     unsigned z=unicode_zscii(unicode_lower(c));if(!z)z=unicode_zscii(c);
     if(z&&len+1<max&&(len||unicode_columns(c))){wb(text+offset+len++,z);input_echo(z);}
   }
   console_key_deadline(0,0);
-  if(click_done){screen_edit_end();wb(text+1,len);return 254;}
+  if(click_done){screen_edit_end();wb(text+1,len);return click_done;}
   if(aborted){screen_edit_end();wb(text+1,len);return 0;}
   if(len){last_length=len;for(unsigned i=0;i<len;i++)last_command[i]=rb(text+offset+i);}
   if(SCR)screen_edit_end();else console_edit_end();
@@ -730,7 +741,7 @@ static void execute(void) {
         if(iv)console_key_deadline(1,platform_ms()+iv);
         unsigned key=unicode_key();
         if(key==KEY_TIMEOUT){console_key_deadline(0,0);if(run_timer(rt)){v=0;break;}continue;}
-        if(key==KEY_CLICK){if(version==6&&click_accept()){v=254;break;}continue;}
+        if(key==KEY_CLICK){if(version==6&&click_accept()){v=click_code();break;}continue;}
         if(key==27){unsigned c=unicode_key();v=27;if(c=='['||c=='O'){do{c=unicode_key();}while(c>=0x30&&c<0x40);v=c=='A'?129:c=='B'?130:c=='D'?131:c=='C'?132:27;}break;}
         if(key==10||key==13){v=13;break;}
         if(key==8||key==127){v=8;break;}

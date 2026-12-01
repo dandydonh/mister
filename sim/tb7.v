@@ -89,10 +89,12 @@ module tb2;
     if($value$plusargs("mx=%d",mx) && $value$plusargs("my=%d",my)) begin
       mdx=mx-640; mdy=-(my-352);   // PS/2: +dy is up
       while(mdx!=0 || mdy!=0) begin
-        sx=(mdx>127)?127:(mdx<-127)?-127:mdx; sy=(mdy>127)?127:(mdy<-127)?-127:mdy;
+        sx=(mdx>3)?3:(mdx<-3)?-3:mdx; sy=(mdy>3)?3:(mdy<-3)?-3:mdy;   // <=3 counts per packet stays 1:1 (no acceleration)
         mpkt(sx,sy,3'b000); mdx=mdx-sx; mdy=mdy-sy;
       end
-      mpkt(0,0,3'b001); #(5*1000000); mpkt(0,0,3'b000);
+      begin : clk_blk reg [2:0] cbn; integer nclk,ci; cbn=$test$plusargs("rbtn")?3'b010:3'b001; nclk=$test$plusargs("dbl")?2:1;
+        if($test$plusargs("accel")) begin $display("ACCEL before x=%0d", ptrx); mpkt(20,0,3'b000); $display("ACCEL after dx=20 x=%0d (expect +45)", ptrx); mpkt(-20,0,3'b000); mpkt(2,0,3'b000); $display("ACCEL dx=2 x=%0d", ptrx); mpkt(-2,0,3'b000); end
+        for(ci=0;ci<nclk;ci=ci+1) begin mpkt(0,0,cbn); #(5*1000000); mpkt(0,0,3'b000); #(100*1000000); end end
       #(300*1000000);
     end
     if(!$value$plusargs("settle=%d",settle)) settle=1500;

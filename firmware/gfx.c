@@ -145,7 +145,7 @@ static int inflate_stream(void){
 }
 
 /* ---- PNG decode into img[] (raw 4-bit rows, unfiltered), palette lookup into lut[] ---- */
-#define IMG_MAX 33000U
+#define IMG_MAX 32400U   /* 320x200 at 4 bits plus one filter byte per row = 32200 */
 static uint8_t img[IMG_MAX];
 static uint8_t lut[256];
 static unsigned png_w,png_h,png_depth,png_stride;
