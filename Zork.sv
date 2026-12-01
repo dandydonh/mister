@@ -58,6 +58,9 @@ wire        forced_scandoubler;
 wire  [1:0] buttons;
 wire [127:0] status;
 wire [10:0] ps2_key;
+wire [24:0] ps2_mouse;
+wire [10:0] ptr_x, ptr_y;
+wire        ptr_en;
 wire        ioctl_download, ioctl_wr;
 wire [15:0] ioctl_index;
 wire [26:0] ioctl_addr;
@@ -82,6 +85,7 @@ hps_io #(.CONF_STR(CONF_STR)) hps_io
 	.status(status),
 
 	.ps2_key(ps2_key),
+	.ps2_mouse(ps2_mouse),
 
 	.ioctl_download(ioctl_download),
 	.ioctl_index(ioctl_index),
@@ -228,6 +232,7 @@ zork_soc soc
 	.SDRAM_nCAS(SDRAM_nCAS), .SDRAM_nRAS(SDRAM_nRAS), .SDRAM_nWE(SDRAM_nWE), .SDRAM_CKE(SDRAM_CKE),
 	.load_wait(load_wait),
 	.audio_out(audio_pcm),
+	.ps2_mouse(ps2_mouse), .ptr_x(ptr_x), .ptr_y(ptr_y), .ptr_en(ptr_en),
 	.img_mounted(img_mounted), .img_readonly(img_readonly), .img_size(img_size),
 	.sd_rd(sd_rd), .sd_wr(sd_wr), .sd_lba(sd_lba), .sd_ack(sd_ack),
 	.sd_buff_addr(sd_buff_addr), .sd_buff_dout(sd_buff_dout), .sd_buff_din(sd_buff_din), .sd_buff_wr(sd_buff_wr)
@@ -260,6 +265,7 @@ text_video video
 	.g_addr(g_addr), .g_data(g_data), .g_write(g_write),
 	.gfx_en(gfx_en), .gfx_addr(gfx_addr), .gfx_wdata(gfx_wdata), .gfx_we(gfx_we),
 	.pal_addr(pal_addr), .pal_data(pal_data), .pal_we(pal_we),
+	.ptr_x(ptr_x), .ptr_y(ptr_y), .ptr_en(ptr_en),
 	.ce_pix(ce_pix),
 	.hblank(hblank), .hsync(hsync), .vblank(vblank), .vsync(vsync),
 	.r(vr), .g(vg), .b(vb)

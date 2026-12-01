@@ -2,7 +2,11 @@
 #define PLATFORM_H
 #include <stdint.h>
 /* Key events must not overlap Unicode scalar values such as U+0100. */
-enum { KEY_UP=0x110000, KEY_DOWN=0x110001, KEY_TIMEOUT=0x110002 };
+enum { KEY_UP=0x110000, KEY_DOWN=0x110001, KEY_TIMEOUT=0x110002, KEY_CLICK=0x110003 };
+/* Mouse (rtl/mouse.v): enable shows the pointer and makes left clicks arrive as KEY_CLICK. Positions are pixels in the 1280x704 text area. */
+void platform_mouse_enable(int on);
+void platform_mouse_pos(unsigned *x,unsigned *y,unsigned *buttons);
+void platform_mouse_click(unsigned *x,unsigned *y);
 /* Millisecond counter; console_key_deadline(1,at) makes key reads return KEY_TIMEOUT once platform_ms() passes 'at'. */
 uint32_t platform_ms(void);
 void console_key_deadline(int enable,uint32_t at);

@@ -13,12 +13,15 @@ module tb2;
   wire sd_rd,sd_wr,sd_ack,sd_buff_wr; wire [31:0] sd_lba; wire [13:0] sd_buff_addr; wire [7:0] sd_buff_dout,sd_buff_din;
   hps_sd_model hps(.clk(clk),.sd_rd(sd_rd),.sd_wr(sd_wr),.sd_lba(sd_lba),.sd_ack(sd_ack),.sd_buff_addr(sd_buff_addr),
     .sd_buff_dout(sd_buff_dout),.sd_buff_wr(sd_buff_wr),.sd_buff_din(sd_buff_din));
+  reg [24:0] ps2m=0; wire [10:0] ptrx,ptry; wire ptren;
+  // mouse helper: send one packet (relative move dx,dy as signed 9-bit, buttons)
+  task mpkt; input integer dx,dy; input [2:0] b; reg [7:0] st; begin st={2'b00,(dy<0),(dx<0),1'b1,b}; ps2m[7:0]<=st; ps2m[15:8]<=dx[7:0]; ps2m[23:16]<=dy[7:0]; ps2m[24]<=~ps2m[24]; repeat(20) @(posedge clk); end endtask
   wire [15:0] aout; integer afd; reg [10:0] adiv=0; initial afd=$fopen("sim/audio_out.txt","w");
   always @(posedge clk) begin adiv<=(adiv==11'd1041)?11'd0:adiv+1'b1; if(adiv==0) $fwrite(afd,"%0d\n",$signed(aout)); end
   reg key_push=0; reg [7:0] key_data=0;
   zork_soc soc(.clk(clk),.reset(reset),.key_push(key_push),.key_data(key_data),
     .load_active(load_active),.load_we(load_we),.load_addr(load_addr),.load_data(load_data),
-    .story_length(story_length),.load_count(load_count),.font_length(font_length),.pic_length(pic_length),.audio_out(aout),.trap(trap),
+    .story_length(story_length),.load_count(load_count),.font_length(font_length),.pic_length(pic_length),.audio_out(aout),.ps2_mouse(ps2m),.ptr_x(ptrx),.ptr_y(ptry),.ptr_en(ptren),.trap(trap),
     .gfx_en(gfx_en_w),.gfx_addr(gfx_addr_w),.gfx_wdata(gfx_wdata_w),.gfx_we(gfx_we_w),.pal_addr(pal_addr_w),.pal_data(pal_data_w),.pal_we(pal_we_w),
     .text_addr(ta),.text_data(td),.text_write(tw),.text_read(tr),.g_addr(tga),.g_data(tgd),.g_write(tgw),
     .SDRAM_A(sa),.SDRAM_BA(sba),.SDRAM_DQ(sdq),.SDRAM_DQML(sdqml),.SDRAM_DQMH(sdqmh),.SDRAM_nCS(sncs),
@@ -27,12 +30,12 @@ module tb2;
     .sd_rd(sd_rd),.sd_wr(sd_wr),.sd_lba(sd_lba),.sd_ack(sd_ack),.sd_buff_addr(sd_buff_addr),
     .sd_buff_dout(sd_buff_dout),.sd_buff_din(sd_buff_din),.sd_buff_wr(sd_buff_wr));
   wire ce,hb,hs,vb,vs; wire [7:0] r,g,b;
-  text_video v(.clk(clk),.cpu_clk(clk),.cpu_addr(ta),.cpu_data(td),.cpu_write(tw),.cpu_read(tr),.gfx_en(gfx_en_w),.gfx_addr(gfx_addr_w),.gfx_wdata(gfx_wdata_w),.gfx_we(gfx_we_w),.pal_addr(pal_addr_w),.pal_data(pal_data_w),.pal_we(pal_we_w),.g_addr(tga),.g_data(tgd),.g_write(tgw),
+  text_video v(.ptr_x(ptrx),.ptr_y(ptry),.ptr_en(ptren),.clk(clk),.cpu_clk(clk),.cpu_addr(ta),.cpu_data(td),.cpu_write(tw),.cpu_read(tr),.gfx_en(gfx_en_w),.gfx_addr(gfx_addr_w),.gfx_wdata(gfx_wdata_w),.gfx_we(gfx_we_w),.pal_addr(pal_addr_w),.pal_data(pal_data_w),.pal_we(pal_we_w),.g_addr(tga),.g_data(tgd),.g_write(tgw),
     .ce_pix(ce),.hblank(hb),.hsync(hs),.vblank(vb),.vsync(vs),.r(r),.g(g),.b(b));
   reg [7:0] story[0:1048575]; reg [7:0] fnt[0:524287]; integer len,flen,i; reg [8*64-1:0] keys; integer kn, kk; reg [7:0] kc;
   function [7:0] send_code; input [7:0] ch; begin case(ch) "a": send_code = 8'h1c; "b": send_code = 8'h32; "c": send_code = 8'h21; "d": send_code = 8'h23; "e": send_code = 8'h24; "f": send_code = 8'h2b; "g": send_code = 8'h34; "h": send_code = 8'h33; "i": send_code = 8'h43; "j": send_code = 8'h3b; "k": send_code = 8'h42; "l": send_code = 8'h4b; "m": send_code = 8'h3a; "n": send_code = 8'h31; "o": send_code = 8'h44; "p": send_code = 8'h4d; "q": send_code = 8'h15; "r": send_code = 8'h2d; "s": send_code = 8'h1b; "t": send_code = 8'h2c; "u": send_code = 8'h3c; "v": send_code = 8'h2a; "w": send_code = 8'h1d; "x": send_code = 8'h22; "y": send_code = 8'h35; "z": send_code = 8'h1a; " ": send_code = 8'h29; 8'h0a: send_code = 8'h5a; default: send_code=8'h29; endcase end endfunction
   always @(posedge clk) if(soc.valid&&!soc.ready&&soc.addr==32'h20000014&&|soc.wstrb) $write("%c",soc.wdata[7:0]);
-  task kp; input [7:0] code; begin @(posedge clk); key_push<=1; key_data<=code; @(posedge clk); key_push<=0; @(posedge clk); key_push<=1; key_data<=8'hF0; @(posedge clk); key_data<=code; @(posedge clk); key_push<=0; end endtask reg [1023:0] fname,ffname; integer runms; integer settle;
+  task kp; input [7:0] code; begin @(posedge clk); key_push<=1; key_data<=code; @(posedge clk); key_push<=0; @(posedge clk); key_push<=1; key_data<=8'hF0; @(posedge clk); key_data<=code; @(posedge clk); key_push<=0; end endtask reg [1023:0] fname,ffname; integer runms; integer settle; integer mx,my,mdx,mdy,sx,sy;
   task load_font; begin
     reset<=1; load_active=1;
     for(i=0;i<flen;i=i+1) begin @(posedge clk); while(load_wait) @(posedge clk); load_addr<=22'h300000+i; load_data<=fnt[i]; load_we<=1; @(posedge clk); load_we<=0; end
@@ -82,6 +85,15 @@ module tb2;
     if($value$plusargs("keys=%s",keys)) begin
       kn=0; for(kk=63;kk>=0;kk=kk-1) if(keys[kk*8 +: 8]!=0 && kn==0) kn=kk+1;
       for(kk=kn-1;kk>=0;kk=kk-1) begin kc=keys[kk*8 +: 8]; if(kc=="_") kc=8'h0a; if(kc=="~") kc=" "; kp(send_code(kc)); #(60*1000000); end
+    end
+    if($value$plusargs("mx=%d",mx) && $value$plusargs("my=%d",my)) begin
+      mdx=mx-640; mdy=-(my-352);   // PS/2: +dy is up
+      while(mdx!=0 || mdy!=0) begin
+        sx=(mdx>127)?127:(mdx<-127)?-127:mdx; sy=(mdy>127)?127:(mdy<-127)?-127:mdy;
+        mpkt(sx,sy,3'b000); mdx=mdx-sx; mdy=mdy-sy;
+      end
+      mpkt(0,0,3'b001); #(5*1000000); mpkt(0,0,3'b000);
+      #(300*1000000);
     end
     if(!$value$plusargs("settle=%d",settle)) settle=1500;
     #(settle*1000000);

@@ -205,7 +205,7 @@ static void title_stop(void){if(title_capturing){title_line_end();title_capturin
 /* No banner marker (e.g. Madman opens straight into the story): name it from the header serial number if known, else
  * show "Release N / Serial S" so the bar is never just a generic placeholder. */
 static const struct {char serial[7];const char *name;} known_titles[]={
-  {"851218","Ballyhoo"},{"831005","Deadline"},{"860820","Enchanter"},{"830916","Infidel"},{"870506","The Lurking Horror"},
+  {"851218","Ballyhoo"},{"831005","Deadline"},{"860820","Enchanter"},{"830916","Infidel"},{"870506","The Lurking Horror"},{"870918","The Lurking Horror"},
   {"260719","Madman"},{"861022","Moonmist"},{"851003","Planetfall"},{"851108","Sorcerer"},{"860904","Spellbreaker"},
   {"821021","Starcross"},{"870430","Stationfall"},{"841005","Suspect"},{"840521","Suspended"},{"840924","The Witness"},
   {"840726","Zork I"},{"840904","Zork II"},{"840727","Zork III"}};
@@ -395,6 +395,28 @@ __attribute__((noinline)) static unsigned run_timer(unsigned routine) {
   run_until(depth);
   screen_flush();return timer_result;
 }
+/* ---- mouse (V6): clicks arrive as KEY_CLICK; terminate read/read_char with 254 when valid ---- */
+static int mouse_win=-1,mouse_req;
+static void mouse_units(unsigned px,unsigned py,unsigned *ux,unsigned *uy){*ux=px+1;*uy=(py*25)/22+1;}
+/* Frotz validate_click(): inside the mouse window (or the screen); sets header extension words 1 (x) and 2 (y), window-relative, 1-based. */
+static int click_accept(void){
+  unsigned px,py,ux,uy;platform_mouse_click(&px,&py);mouse_units(px,py,&ux,&uy);
+  if(ux>1280)ux=1280;if(uy>800)uy=800;
+  if(mouse_win>=0){
+    const struct v6win *w=&v6w[mouse_win];
+    if(uy<w->p[0]||uy>=(unsigned)w->p[0]+w->p[2]||ux<w->p[1]||ux>=(unsigned)w->p[1]+w->p[3])return 0;
+    ux=ux-w->p[1]+1;uy=uy-w->p[0]+1;
+  }
+  unsigned ext=rw(54);
+  if(ext&&ext+6<=storage_story_size()&&rw(ext)>=2){ww(ext+2,ux);ww(ext+4,uy);}
+  return 1;
+}
+/* A click ends input only if the story's terminating-characters table (header 0x2E) lists 254 (or 255 = any). */
+static int click_terminates(void){
+  unsigned t=rw(46);if(!t)return 0;
+  for(unsigned i=0;t+i<storage_story_size()&&i<64;i++){unsigned c=rb(t+i);if(!c)break;if(c==254||c==255)return 1;}
+  return 0;
+}
 /* ---- sound: RTL audio block at I/O 72..88 (square beeper + PCM from SDRAM) ---- */
 #define AREG(n) (*(volatile uint32_t *)(0x20000000U+(n)))
 static unsigned snd_inc(unsigned hz){return hz*85U+(hz*8993U)/10000U;}   /* hz*2^32/50e6 */
@@ -430,7 +452,7 @@ void snd_test_next(void){
 }
 void snd_test_stop(void){snd_stop();}
 static int read_line(unsigned text,unsigned parse,unsigned time,unsigned routine) {
-  unsigned interval=routine?time*100:0;int aborted=0;
+  unsigned interval=routine?time*100:0;int aborted=0,click_done=0;
   console_input_begin();title_stop();if(version==3)status();unsigned len=0,max=rb(text),escape=0,draft_length=0,recalled=0;
   unsigned offset=V5P?2:1;
   if(V5P){max++;len=rb(text+1);if(len>=max)fatal("input preload length");}
@@ -470,12 +492,14 @@ static int read_line(unsigned text,unsigned parse,unsigned time,unsigned routine
       for(unsigned i=0;i<len;i++){wb(text+offset+i,(uint8_t)source[i]);input_echo((uint8_t)source[i]);}
       recalled=c==KEY_UP;continue;
     }
+    if(c==KEY_CLICK){if(version==6&&click_terminates()&&click_accept()){click_done=1;break;}continue;}
     if(c=='\r'||c=='\n')break;
     if(c==8||c==127){if(len){len--;clear_story_input();for(unsigned i=0;i<len;i++)input_echo(rb(text+offset+i));}continue;}
     unsigned z=unicode_zscii(unicode_lower(c));if(!z)z=unicode_zscii(c);
     if(z&&len+1<max&&(len||unicode_columns(c))){wb(text+offset+len++,z);input_echo(z);}
   }
   console_key_deadline(0,0);
+  if(click_done){screen_edit_end();wb(text+1,len);return 254;}
   if(aborted){screen_edit_end();wb(text+1,len);return 0;}
   if(len){last_length=len;for(unsigned i=0;i<len;i++)last_command[i]=rb(text+offset+i);}
   if(SCR)screen_edit_end();else console_edit_end();
@@ -621,7 +645,7 @@ static void restart(void) {
   dynamic_memory[1]=SCR?0xb0:(dynamic_memory[1]&~0x70); /* + sound effects available */ /* status available, split unavailable, variable pitch unavailable */
   dynamic_memory[17]&=~1; /* No transcript file backend. */
   reset_streams();snd_stop();
-  if(SCR){wb(30,6);wb(31,'A');wb(32,32);wb(33,80);if(V5P){ww(34,version==6?1280:80);ww(36,version==6?800:32);wb(38,version==6?25:1);wb(39,version==6?16:1);wb(44,2);wb(45,9);ww(50,0x0100);wb(17,(rb(17)&~0x68)|16|(version==6&&storage_pictures()?8:0));}}
+  if(SCR){wb(30,6);wb(31,'A');wb(32,32);wb(33,80);if(V5P){ww(34,version==6?1280:80);ww(36,version==6?800:32);wb(38,version==6?25:1);wb(39,version==6?16:1);wb(44,2);wb(45,9);ww(50,0x0100);mouse_req=version==6&&(rb(17)&0x20)!=0;mouse_win=-1;platform_mouse_enable(mouse_req);wb(17,(rb(17)&~(mouse_req?0x48:0x68))|16|(version==6&&storage_pictures()?8:0));}}
   title_restart();output_window=0;split_lines=0;stopped=0;undo_size=0;if(SCR){screen_reset();if(version==6){v6_nl_hook=nl_interrupt;v6_reset();}
   if(version==6)gfx_init();screen.pc_graphics=story(2)==0&&story(3)==57&&story(18)=='8'&&story(19)=='7'&&story(20)=='1'&&story(21)=='2'&&story(22)=='2'&&story(23)=='1'&&story(28)==0xc5&&story(29)==0xad;}
 }
@@ -701,6 +725,7 @@ static void execute(void) {
         if(iv)console_key_deadline(1,platform_ms()+iv);
         unsigned key=unicode_key();
         if(key==KEY_TIMEOUT){console_key_deadline(0,0);if(run_timer(rt)){v=0;break;}continue;}
+        if(key==KEY_CLICK){if(version==6&&click_accept()){v=254;break;}continue;}
         if(key==27){unsigned c=unicode_key();v=27;if(c=='['||c=='O'){do{c=unicode_key();}while(c>=0x30&&c<0x40);v=c=='A'?129:c=='B'?130:c=='D'?131:c=='C'?132:27;}break;}
         if(key==10||key==13){v=13;break;}
         if(key==8||key==127){v=8;break;}
@@ -748,8 +773,9 @@ break;} /* get_wind_prop */
     case 25:{struct v6win *w=V6W(x);if(y<18)w->p[y]=a[2];break;} /* put_wind_prop */
     case 21:if(n>1){unsigned size=rw(y)+x;ww(y,size);}else{if(vm.sp<x)fatal("stack underflow");vm.sp-=x;}break; /* pop_stack */
     case 24:{unsigned size=rw(y);if(size){ww(y+2U*size,x);ww(y,size-1);}branch(size!=0);break;} /* push_stack */
-    case 22:for(unsigned i=0;i<4;i++)ww(x+2U*i,0);break; /* read_mouse: none */
-    case 23:case 28:break; /* mouse_window, picture_table */
+    case 22:{unsigned px,py,b,ux,uy;platform_mouse_pos(&px,&py,&b);mouse_units(px,py,&ux,&uy);ww(x,uy);ww(x+2,ux);ww(x+4,b);ww(x+6,0);break;} /* read_mouse: y, x, buttons, menu */
+    case 23:mouse_win=(x==0xFFFF)?-1:(int)(V6W(x)-v6w);break; /* mouse_window */
+    case 28:break; /* picture_table */
     case 27:branch(0);break; /* make_menu: none */
     default:bad_op(4,op);
   }

@@ -27,6 +27,7 @@ module zork_soc #(parameter FAST_MUL=1) (input wire clk, reset,
  output wire SDRAM_DQML, SDRAM_DQMH, SDRAM_nCS, SDRAM_nCAS, SDRAM_nRAS, SDRAM_nWE, SDRAM_CKE,
  output wire load_wait,
  output wire [15:0] audio_out,
+ input wire [24:0] ps2_mouse, output wire [10:0] ptr_x, output wire [10:0] ptr_y, output wire ptr_en,
  // hps_io virtual SD (save file)
  input wire img_mounted, input wire img_readonly, input wire [63:0] img_size,
  output wire sd_rd, output wire sd_wr, output wire [31:0] sd_lba, input wire sd_ack,
@@ -154,6 +155,8 @@ module zork_soc #(parameter FAST_MUL=1) (input wire clk, reset,
   // save-file block device: registers 36..48, buffer 0x200..0x3ff
   wire au_we=io_access&&|wstrb&&addr[7:0]>=72&&addr[7:0]<=88;
   audio aud(.clk(clk),.reset(reset),.we(au_we),.ra(addr[4:2]-3'd2),.wdata(wdata),.rdata(au_rdata),.req(a_req),.waddr(a_waddr),.dack(a_dack),.ddata(story_data),.out(audio_out));
+  wire [31:0] ms_rdata;wire ms_we=io_access&&|wstrb&&addr[7:0]>=92&&addr[7:0]<=104;
+  mouse ms(.clk(clk),.reset(reset),.ps2_mouse(ps2_mouse),.we(ms_we),.ra(addr[4:2]+3'd1),.wdata(wdata),.rdata(ms_rdata),.px(ptr_x),.py(ptr_y),.en(ptr_en));
   wire io_buf=io_access&&addr[15:9]==7'b0000001;
   wire io_reg=io_access&&!io_buf;
   wire [31:0] save_rdata,buf_rdata;
@@ -191,6 +194,7 @@ module zork_soc #(parameter FAST_MUL=1) (input wire clk, reset,
           68:begin io_data<={31'b0,gfx_en_r};if(|wstrb)gfx_en_r<=wdata[0];end
           60:io_data<=ms_count;
           72:io_data<=au_rdata;
+          92,96,100,104:io_data<=ms_rdata;
           32:io_data<={24'b0,load_count};
           default:;
         endcase

@@ -182,12 +182,16 @@ static void terminal_byte(unsigned c) {
   report_length=0;
 }
 uint32_t platform_ms(void){return REG(60);}
-static int key_wait;static uint32_t key_at;
+static int key_wait;static uint32_t key_at;static int mouse_on;
+void platform_mouse_enable(int on){mouse_on=on;REG(96)=0;REG(104)=on?1:0;}
+void platform_mouse_pos(unsigned *x,unsigned *y,unsigned *b){uint32_t p=REG(92);*x=p&0x7ff;*y=(p>>16)&0x7ff;*b=REG(96)&7;}
+void platform_mouse_click(unsigned *x,unsigned *y){uint32_t p=REG(100);*x=p&0x7ff;*y=(p>>16)&0x7ff;}
 void console_key_deadline(int enable,uint32_t at){key_wait=enable;key_at=at;}
 static int raw_console_event_get(void) {
   static unsigned previous_cr;
   for(;;) {
     uint32_t v;
+    if(mouse_on&&(REG(96)&256)){REG(96)=0;return KEY_CLICK;}
     if(pending_read<pending_count){v=pending_keys[pending_read++]|256;if(pending_read==pending_count)pending_read=pending_count=0;}
     else {v=REG(0);if(v&256){terminal_byte(v&255);continue;}}
     if(v&256){int c=v&255;if(c==10&&previous_cr){previous_cr=0;continue;}previous_cr=c==13;return c;}
