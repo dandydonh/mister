@@ -320,10 +320,35 @@ void gfx_scroll(unsigned win,unsigned y,unsigned x,unsigned height,unsigned widt
   if(!any)return;
   if(bx0<wx0)bx0=wx0;if(by0<wy0)by0=wy0;if(bx1>wx1)bx1=wx1;if(by1>wy1)by1=wy1;
   if(bx0>=bx1||by0>=by1)return;
-  clear_native(bx0,by0,bx1,by1);
-  for(unsigned i=0;i<MAXREC;i++)if(recs[i].used){
+  /* Flicker-free path: every row of the area is composed in a line buffer (all pooled pictures over a transparent background) and
+   * written once, so the plane never shows the cleared area between the clear and the redraw. Unpooled pictures use the old path. */
+  int pooled=1;
+  for(unsigned i=0;i<MAXREC;i++)if(recs[i].used&&recs[i].off<0){
     const struct rec *r=&recs[i];int rx=ux(r->x),ry=ux(r->y);
-    if(rx>=bx1||rx+(int)r->w<=bx0||ry>=by1||ry+(int)r->h<=by0)continue;   /* does not touch the redrawn area: no decode */
-    draw_rec(r,bx0,by0,bx1,by1);
+    if(!(rx>=bx1||rx+(int)r->w<=bx0||ry>=by1||ry+(int)r->h<=by0)){pooled=0;break;}
+  }
+  if(!pooled){
+    clear_native(bx0,by0,bx1,by1);
+    for(unsigned i=0;i<MAXREC;i++)if(recs[i].used){
+      const struct rec *r=&recs[i];int rx=ux(r->x),ry=ux(r->y);
+      if(rx>=bx1||rx+(int)r->w<=bx0||ry>=by1||ry+(int)r->h<=by0)continue;   /* does not touch the redrawn area: no decode */
+      draw_rec(r,bx0,by0,bx1,by1);
+    }
+    return;
+  }
+  static uint8_t line[FW+4];
+  for(int y=by0;y<by1;y++){
+    for(int x=bx0;x<bx1;x++)line[x]=0;
+    for(unsigned i=0;i<MAXREC;i++)if(recs[i].used){
+      const struct rec *r=&recs[i];int rx=ux(r->x),ry=ux(r->y);
+      if(y<ry||y>=ry+(int)r->h||rx>=bx1||rx+(int)r->w<=bx0)continue;
+      const volatile uint8_t *src=pool+r->off+(uint32_t)(y-ry)*r->w;
+      int x0=rx>bx0?rx:bx0,x1=rx+(int)r->w<bx1?rx+(int)r->w:bx1;
+      for(int x=x0;x<x1;x++){unsigned v=src[x-rx];if(v)line[x]=v;}
+    }
+    int x=bx0;
+    for(;x<bx1&&(x&3);x++)FB[y*FW+x]=line[x];
+    for(;x+4<=bx1;x+=4)FBW[(y*FW+x)>>2]=line[x]|((uint32_t)line[x+1]<<8)|((uint32_t)line[x+2]<<16)|((uint32_t)line[x+3]<<24);
+    for(;x<bx1;x++)FB[y*FW+x]=line[x];
   }
 }
