@@ -223,17 +223,20 @@ int console_event_get(void) {
   return raw_console_event_get();
 }
 int console_get(void){return key_plain(console_event_get());}
+static unsigned more_col;
+void console_more_column(unsigned col){more_col=col<74?col:0;}
 void console_more(void) {
   // Called at column zero after a newline. Preserve cells under the prompt,
   // and read keys without recursively flushing the active output word.
   unsigned saved[6];
-  for(unsigned i=0;i<6;i++)saved[i]=TEXT[row*80+i];
+  unsigned mc=more_col;more_col=0;
+  for(unsigned i=0;i<6;i++)saved[i]=TEXT[row*80+mc+i];
   serial_string("\033[0m[MORE]");
-  for(unsigned i=0;i<6;i++)TEXT[row*80+i]="[MORE]"[i];
+  for(unsigned i=0;i<6;i++)TEXT[row*80+mc+i]="[MORE]"[i];
   int c;do{c=raw_console_get();}while(c!=' '&&c!='\r'&&c!='\n');
   serial_string("\b\b\b\b\b\b");
   for(unsigned i=0;i<6;i++){
-    TEXT[row*80+i]=saved[i];serial_string(saved[i]&128?"\033[7m":"\033[0m");REG(20)=screen.font?(saved[i]&127):' ';
+    TEXT[row*80+mc+i]=saved[i];serial_string(saved[i]&128?"\033[7m":"\033[0m");REG(20)=screen.font?(saved[i]&127):' ';
   }
   serial_string("\b\b\b\b\b\b");display_row=display_col=display_inverse=99;
   terminal_size();

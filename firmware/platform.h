@@ -42,6 +42,7 @@ void console_menu_reset(void);
 void console_clear(void);
 void console_page(unsigned top);
 void console_more(void);
+void console_more_column(unsigned col);
 /* HDMI backend: emit one unwrapped character or move to the previous
  * transcript line's last used column. Serial has a separate sink above. */
 void console_emit(int c);

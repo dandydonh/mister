@@ -28,9 +28,12 @@ struct output_streams {
   uint16_t reserved;
 };
 static struct output_streams streams;
+/* V6 formatted stream 3 (output_stream 3 table width): lines of (count word, chars) ended by a zero word; per-level state not in the snapshot trailer */
+static uint16_t fmt_chars[16],fmt_line[16],fmt_max[16];
+static struct v6win *V6W(uint16_t w);
 typedef char snapshot_fits_bank[(sizeof(struct machine)+sizeof(streams)+sizeof(struct screen_state)+V3_DYNAMIC_MAX+511)/512+1<=STORAGE_BANK_SECTORS?1:-1];
 #ifdef HOST
-static uint8_t story_image[Z_STORY_MAX], dynamic_memory[65536];
+uint8_t story_image[Z_STORY_MAX];static uint8_t dynamic_memory[65536];
 #else
 /* Pristine image retained for restart/verify; mutable image in a separate region. */
 #define story_image ((volatile uint8_t *)0x30000000U)
@@ -41,9 +44,10 @@ static uint8_t sector_buf[512] __attribute__((aligned(4)));
 static uint16_t dynamic_size, objects, globals, dictionary, abbreviations;
 static int stopped, output_window, split_lines;
 static unsigned version;
-static unsigned undo_size;
+#define UNDO_LEVELS 8U   /* multi-level undo (not required by the spec; Praxix 'multiundo'): ring of snapshots, undo_size = how many are stored */
+static unsigned undo_size,undo_head,undo_len[UNDO_LEVELS];
 #ifdef HOST
-static uint8_t undo_image[STORAGE_BANK_BYTES];
+static uint8_t undo_image[STORAGE_BANK_BYTES*UNDO_LEVELS];
 #else
 #define undo_image ((volatile uint8_t *)0x31010000U)
 #endif
@@ -103,7 +107,7 @@ static void branch(int condition) {
   if(!!condition == !!(b&128)) { if(offset<2 && offset>=0)ret(offset);else vm.pc+=offset-2; }
 }
 static uint32_t obj(unsigned n) {
-  if(!n||(version==3&&n>255))fatal("object number");
+  if(!n||(version<=3&&n>255))fatal("object number");
   uint32_t at=objects+(SCR?126U:62U)+(SCR?14U:9U)*(n-1);
   if(at+(SCR?14U:9U)>dynamic_size)fatal("object outside dynamic memory");return at;
 }
@@ -123,7 +127,7 @@ static uint32_t prop_table(unsigned n) { return rw(obj(n)+(SCR?12:7)); }
 static uint32_t prop_start(unsigned n) { uint32_t a=prop_table(n);return a+1+2*rb(a); }
 static unsigned prop_number(uint32_t p) { return rb(p)&(SCR?63:31); }
 static unsigned prop_header(uint32_t p) { return SCR&&(rb(p)&128)?2:1; }
-static unsigned prop_length(uint32_t p) { if(version==3)return 1+(rb(p)>>5);if(rb(p)&128){unsigned n=rb(p+1)&63;return n?n:64;}return rb(p)&64?2:1; }
+static unsigned prop_length(uint32_t p) { if(version<=3)return 1+(rb(p)>>5);if(rb(p)&128){unsigned n=rb(p+1)&63;return n?n:64;}return rb(p)&64?2:1; }
 static uint32_t prop_next(uint32_t p) { return p+prop_header(p)+prop_length(p); }
 static uint32_t prop_find(unsigned n,unsigned p) {
   uint32_t a=prop_start(n);while(rb(a)&&prop_number(a)>p)a=prop_next(a);
@@ -232,7 +236,21 @@ static void screen_unicode(unsigned c) {
 }
 static void zout(int c) {
   if(!c)return; /* ZSCII null has no effect. */
-  if(streams.depth) {
+  if(streams.depth&&fmt_chars[streams.depth-1]) {
+    unsigned i=streams.depth-1;uint32_t la=fmt_line[i];unsigned cnt=rw(la);
+    if(la+4U+cnt+2>=dynamic_size)fatal("memory stream outside dynamic memory");
+    if(c=='\n'||c==13){if(cnt>fmt_max[i])fmt_max[i]=cnt;fmt_line[i]=la+2+cnt;ww(fmt_line[i],0);return;}
+    if(cnt>=fmt_chars[i]) {
+      unsigned s=cnt;while(s>0&&rb(la+2+s-1)!=' ')s--;
+      if(s>1){ /* break at the last space (index s-1): the tail moves one byte up to make room for the new count word */
+        unsigned keep=s-1,tail=cnt-s;uint32_t nl=la+2+keep;
+        for(unsigned k=tail;k>0;k--)wb(nl+2+k-1,rb(la+2+s+k-1));
+        ww(la,keep);ww(nl,tail);if(keep>fmt_max[i])fmt_max[i]=keep;la=nl;cnt=tail;
+      } else {if(cnt>fmt_max[i])fmt_max[i]=cnt;la=la+2+cnt;ww(la,0);cnt=0;}
+      fmt_line[i]=la;
+    }
+    wb(la+2+cnt,c);ww(la,cnt+1);
+  } else if(streams.depth) {
     unsigned i=streams.depth-1;
     uint32_t at=(uint32_t)streams.table[i]+2+streams.length[i];
     if(at>=dynamic_size)fatal("memory stream outside dynamic memory");
@@ -246,7 +264,7 @@ static void unicode_out(unsigned c) {
   if(streams.depth){unsigned z=unicode_zscii(c);zout(z?z:'?');}
   else screen_unicode(c);
 }
-static void output_stream(int16_t number,unsigned table,unsigned operands) {
+static void output_stream(int16_t number,unsigned table,unsigned operands,unsigned width) {
   /* Flush at the selection boundary, before changing the screen route. */
   console_story_flush();if(SCR)screen_flush();
   switch(number) {
@@ -256,9 +274,15 @@ static void output_stream(int16_t number,unsigned table,unsigned operands) {
       if(operands<2)fatal("memory stream requires table");
       if(streams.depth==16)fatal("memory stream nesting exceeds 16");
       if((uint32_t)table+2>dynamic_size)fatal("memory stream outside dynamic memory");
+      fmt_chars[streams.depth]=0;
+      if(version==6&&operands>2){int16_t wv=(int16_t)width;unsigned units;
+        if(wv<0)units=-wv;else{const struct v6win *w=V6W(width);units=w->p[3]>w->p[6]+w->p[7]?w->p[3]-w->p[6]-w->p[7]:0;}
+        fmt_chars[streams.depth]=units/16?units/16:1;fmt_line[streams.depth]=table;fmt_max[streams.depth]=0;ww(table,0);}
       streams.table[streams.depth]=table;streams.length[streams.depth++]=0;break;
     case -3:
-      if(streams.depth){unsigned i=--streams.depth;ww(streams.table[i],streams.length[i]);}
+      if(streams.depth){unsigned i=--streams.depth;
+        if(fmt_chars[i]){uint32_t la=fmt_line[i];unsigned cnt=rw(la);if(cnt>fmt_max[i])fmt_max[i]=cnt;if(cnt)ww(la+2+cnt,0);ww(0x30,fmt_max[i]*16);fmt_chars[i]=0;}
+        else ww(streams.table[i],streams.length[i]);}
       break;
     case 2:case 4:
       say("\nTranscript/command file output is unavailable.\n");
@@ -271,18 +295,23 @@ static void output_stream(int16_t number,unsigned table,unsigned operands) {
 }
 static uint32_t ztext(uint32_t a,unsigned depth) {
   if(depth>8)fatal("abbreviation recursion");
-  int shift=0,abbrev=0,escape=0;unsigned high=0;
+  int shift=0,abbrev=0,escape=0,lock=0;unsigned high=0;   /* lock: V1/V2 shift-lock alphabet (Z-spec 3.2.2); V3+ has none, so lock stays 0 */
   for(;;) {
     unsigned w=rw(a);a+=2;
     for(int i=10;i>=0;i-=5) {
       unsigned z=(w>>i)&31;
-      if(abbrev) { ztext(2U*rw(abbreviations+2*(32*(abbrev-1)+z)),depth+1);abbrev=0;shift=0;continue; }
-      if(escape) { if(escape==1){high=z;escape=2;}else{zout((high<<5)|z);escape=0;shift=0;}continue; }
-      if(z==0){zout(' ');shift=0;}
+      if(abbrev) { ztext(2U*rw(abbreviations+2*(32*(abbrev-1)+z)),depth+1);abbrev=0;shift=lock;continue; }
+      if(escape) { if(escape==1){high=z;escape=2;}else{zout((high<<5)|z);escape=0;shift=lock;}continue; }
+      if(z==0){zout(' ');shift=lock;}
+      else if(version<3&&z<6) {
+        if(z==1){if(version==1){zout('\n');shift=lock;}else abbrev=1;}   /* V1: newline; V2: the 32 abbreviations */
+        else if(z<4)shift=(lock+z-1)%3;                                  /* single shift */
+        else{lock=(lock+z-3)%3;shift=lock;}                               /* shift lock */
+      }
       else if(z<4)abbrev=z;
       else if(z<6)shift=z-3;
-      else if(shift==2&&z==6)escape=1;
-      else { zout(V5P&&rw(52)?rb(rw(52)+shift*26+z-6):alphabet[shift*26+z-6]);shift=0; }
+      else if(shift==2&&z==6&&version!=1)escape=1;
+      else { zout(V5P&&rw(52)?rb(rw(52)+shift*26+z-6):(version==1&&shift==2)?"0123456789.,!?_#'\"/\\<-:()"[z-6]:alphabet[shift*26+z-6]);shift=lock; }
     }
     if(w&0x8000)return a;
   }
@@ -293,6 +322,26 @@ static void number(int16_t n) {
 }
 static void encode_word(uint32_t a,unsigned len,uint8_t *encoded) {
   unsigned z[9],count=0,limit=SCR?9:6;
+  if(version<3) {   /* V1/V2 (Z-spec 3.7.1): single shifts 2/3, or shift locks 4/5 when the next character is in the same alphabet */
+    int lk=0;
+    for(unsigned i=0;i<len&&count<limit;i++) {
+      int c=rb(a+i);unsigned index=78;
+      for(unsigned j=0;j<78;j++)if((version==1&&j>=52?"0123456789.,!?_#'\"/\\<-:()"[j-52]:alphabet[j])==c){index=j;break;}
+      if(index<78) {
+        int al=index/26;unsigned nxt=78;
+        if(i+1<len){int nc=rb(a+i+1);for(unsigned j=0;j<78;j++)if((version==1&&j>=52?"0123456789.,!?_#'\"/\\<-:()"[j-52]:alphabet[j])==nc){nxt=j;break;}}
+        if(al!=lk){unsigned d=(al-lk+3)%3;
+          if(nxt<78&&(int)(nxt/26)==al){z[count++]=d==1?4:5;lk=al;}else z[count++]=d==1?2:3;}
+        if(count<limit)z[count++]=index%26+6;
+      } else if(version==2) {
+        unsigned d=(2-lk+3)%3;if(d)z[count++]=d==1?2:3;
+        if(count<limit)z[count++]=6;if(count<limit)z[count++]=c>>5;if(count<limit)z[count++]=c&31;
+      }
+    }
+    while(count<limit)z[count++]=5;
+    for(unsigned i=0;i<limit;i+=3){unsigned w=(z[i]<<10)|(z[i+1]<<5)|z[i+2];if(i+3==limit)w|=0x8000;encoded[2*i/3]=w>>8;encoded[2*i/3+1]=w;}
+    return;
+  }
   for(unsigned i=0;i<len&&count<limit;i++) {
     int c=rb(a+i);unsigned index=78;
     for(unsigned j=0;j<78;j++)if((V5P&&rw(52)?rb(rw(52)+j):alphabet[j])==c){index=j;break;}
@@ -498,7 +547,11 @@ static int menu_open(void) {
 /* the keys that open the menu: F10, or the right button while menus exist */
 static int menu_trigger(int key){return version==6&&menus_in_use()&&(key==KEY_MENU||(key==KEY_CLICK&&platform_mouse_click_button()==2));}
 /* ---- sound: RTL audio block at I/O 72..88 (square beeper + PCM from SDRAM) ---- */
+#ifndef AREG
 #define AREG(n) (*(volatile uint32_t *)(0x20000000U+(n)))
+#else
+extern uint32_t host_areg[64];   /* host build: audio registers are plain memory */
+#endif
 static unsigned snd_inc(unsigned hz){return hz*85U+(hz*8993U)/10000U;}   /* hz*2^32/50e6 */
 static void snd_stop(void){AREG(72)=2;snd_routine=0;}
 static void snd_poll(void){
@@ -537,7 +590,7 @@ static int read_line(unsigned text,unsigned parse,unsigned time,unsigned routine
   unsigned offset=V5P?2:1;
   if(V5P){max++;len=rb(text+1);if(len>=max)fatal("input preload length");}
   char draft[256];
-  if(version==3&&max>120)max=120;
+  if(version<=3&&max>120)max=120;
   unsigned initial_cells=0;
   for(unsigned i=0;i<len;i++)initial_cells+=unicode_columns(zscii_unicode(rb(text+offset+i)));
   if(SCR)screen_edit_begin(initial_cells);else console_edit_begin(initial_cells);
@@ -719,7 +772,7 @@ static int restore_game(void) {
 static void restart(void) {
   for(unsigned i=0;i<sizeof(vm);i++)((uint8_t*)&vm)[i]=0;
   dynamic_size=0;dynamic_size=(story(14)<<8)|story(15);
-  version=story(0);if(dynamic_size<64||(version<3||version>6))fatal("incompatible story memory");
+  version=story(0);if(dynamic_size<64||(version<1||version>6))fatal("incompatible story memory");
   {unsigned i=0;for(;i+4<=dynamic_size;i+=4)*(volatile uint32_t*)(dynamic_memory+i)=*(volatile const uint32_t*)(story_image+i);for(;i<dynamic_size;i++)dynamic_memory[i]=story(i);}
   objects=rw(10);globals=rw(12);dictionary=rw(8);abbreviations=rw(24);vm.pc=rw(6);vm.random=0x12345678;
   routine_off=version==6?8U*rw(40):0;string_off=version==6?8U*rw(42):0;
@@ -728,7 +781,7 @@ static void restart(void) {
   dynamic_memory[17]&=~1; /* No transcript file backend. */
   reset_streams();snd_stop();
   {unsigned wm=version==6&&(rb(16)&1);for(unsigned i=0;i<MENUS;i++)gm[i].used=0;menu_word=0;ps2_menu_enable(wm);}   /* a story that wants menus is told it runs on a Macintosh (interpreter 3), as its menu code expects */
-  if(SCR){wb(30,(version==6&&(rb(16)&1))?3:6);wb(31,'A');wb(32,32-((SCR&&version!=6)?1:0));wb(33,80);if(V5P){ww(34,version==6?1280:80);ww(36,version==6?800:31);wb(38,version==6?25:1);wb(39,version==6?16:1);wb(44,2);wb(45,9);ww(50,0x0100);mouse_req=version==6&&(rb(17)&0x20)!=0;mouse_win=-1;platform_mouse_enable(mouse_req);wb(17,(rb(17)&~(mouse_req?0x48:0x68))|16|(version==6&&storage_pictures()?8:0));}}
+  if(SCR){wb(30,(version==6&&(rb(16)&1))?3:6);wb(31,'A');wb(32,32-((SCR&&version!=6)?1:0));wb(33,80);if(V5P){ww(34,version==6?1280:80);ww(36,version==6?800:31);wb(38,version==6?25:1);wb(39,version==6?16:1);wb(44,2);wb(45,9);ww(50,0x0101);mouse_req=version==6&&(rb(17)&0x20)!=0;mouse_win=-1;platform_mouse_enable(mouse_req);wb(17,(rb(17)&~(mouse_req?0x48:0x68))|16|(version==6&&storage_pictures()?8:0));}}
   title_restart();output_window=0;split_lines=0;stopped=0;undo_size=0;display_bar=(SCR&&version!=6)?1:0;if(SCR){screen_reset();if(display_bar)title_bar();if(version==6){v6_nl_hook=nl_interrupt;v6_reset();}
   if(version==6)gfx_init();screen.pc_graphics=story(2)==0&&story(3)==57&&story(18)=='8'&&story(19)=='7'&&story(20)=='1'&&story(21)=='2'&&story(22)=='2'&&story(23)=='1'&&story(28)==0xc5&&story(29)==0xad;}
 }
@@ -764,9 +817,9 @@ static void execute(void) {
   }
   else if(group==1)switch(op) {
     case 0:branch(!x);break;case 1:v=sibling(x);store(v);branch(v);break;case 2:v=child(x);store(v);branch(v);break;
-    case 3:store(parent(x));break;case 4:store(!x?0:version==3?1+(rb(x-1)>>5):(rb(x-1)&128)?((rb(x-1)&63)?rb(x-1)&63:64):((rb(x-1)&64)?2:1));break;
+    case 3:store(parent(x));break;case 4:store(!x?0:version<=3?1+(rb(x-1)>>5):(rb(x-1)&128)?((rb(x-1)&63)?rb(x-1)&63:64):((rb(x-1)&64)?2:1));break;
     case 5:setvar(x,variable(x,1)+1,1);break;case 6:setvar(x,variable(x,1)-1,1);break;
-    case 7:ztext(x,0);break;case 8:call(a,n,0);break;case 9:remove_obj(x);break;case 10:if(rb(prop_table(x)))ztext(prop_table(x)+1,0);break;
+    case 7:ztext(x,0);break;case 8:call(a,n,0);break;case 9:if(x)remove_obj(x);break;case 10:if(x&&rb(prop_table(x)))ztext(prop_table(x)+1,0);break;
     case 11:ret(x);break;case 12:vm.pc+=sx-2;break;case 13:ztext(packed_s(x),0);break;
     case 14:store(variable(x,1));break;case 15:if(V5P)call(a,n,1);else store(~x);break;default:bad_op(1,op);
   }
@@ -776,13 +829,13 @@ static void execute(void) {
     case 4:v=variable(x,1)-1;setvar(x,v,1);branch((int16_t)v<sy);break;
     case 5:v=variable(x,1)+1;setvar(x,v,1);branch((int16_t)v>sy);break;
     case 6:branch(parent(x)==y);break;case 7:branch((x&y)==y);break;case 8:store(x|y);break;case 9:store(x&y);break;
-    case 10:branch(rb(obj(x)+y/8)&(128>>(y&7)));break;
-    case 11:p=obj(x)+y/8;wb(p,rb(p)|(128>>(y&7)));break;case 12:p=obj(x)+y/8;wb(p,rb(p)&~(128>>(y&7)));break;
-    case 13:setvar(x,y,1);break;case 14:remove_obj(x);set_relation(x,0,y);set_relation(x,1,child(y));set_relation(y,2,x);break;
-    case 15:store(rw(x+2U*y));break;case 16:store(rb(x+(uint32_t)y));break;
-    case 17:p=prop_find(x,y);store(p?(prop_length(p)==1?rb(p+prop_header(p)):rw(p+prop_header(p))):rw(objects+2*(y-1)));break;
-    case 18:p=prop_find(x,y);store(p?p+prop_header(p):0);break;
-    case 19:p=y?prop_find(x,y):0;if(y&&!p)fatal("next property missing");p=y?prop_next(p):prop_start(x);store(prop_number(p));break;
+    case 10:branch(x&&(rb(obj(x)+y/8)&(128>>(y&7))));break;   /* object 0 is tolerated everywhere below (returns 0 / does nothing), as the Infocom interpreters and Frotz do */
+    case 11:if(x){p=obj(x)+y/8;wb(p,rb(p)|(128>>(y&7)));}break;case 12:if(x){p=obj(x)+y/8;wb(p,rb(p)&~(128>>(y&7)));}break;
+    case 13:setvar(x,y,1);break;case 14:if(x&&y){remove_obj(x);set_relation(x,0,y);set_relation(x,1,child(y));set_relation(y,2,x);}break;
+    case 15:store(rw((uint16_t)(x+2*sy)));break;case 16:store(rb((uint16_t)(x+sy)));break;   /* array index is signed, address wraps at 16 bits (Praxix) */
+    case 17:if(!x){store(0);break;}p=prop_find(x,y);store(p?(prop_length(p)==1?rb(p+prop_header(p)):rw(p+prop_header(p))):rw(objects+2*(y-1)));break;
+    case 18:p=x?prop_find(x,y):0;store(p?p+prop_header(p):0);break;
+    case 19:if(!x){store(0);break;}p=y?prop_find(x,y):0;if(y&&!p)fatal("next property missing");p=y?prop_next(p):prop_start(x);store(prop_number(p));break;
     case 20:store(x+y);break;case 21:store(x-y);break;case 22:store(sx*sy);break;
     case 23:if(!y)fatal("division by zero");store(sx/sy);break;case 24:if(!y)fatal("division by zero");store(sx%sy);break;
     case 25:call(a,n,0);break;case 26:call(a,n,1);break;case 27:if(SCR)screen_flush();break;
@@ -791,13 +844,13 @@ static void execute(void) {
   }
   else if(group==3)switch(op) {
     case 0:case 12:call(a,n,0);break;
-    case 1:ww(x+2U*y,a[2]);break;case 2:wb(x+(uint32_t)y,a[2]);break;
-    case 3:p=prop_find(x,y);if(!p)fatal("put missing property");if(prop_length(p)==1)wb(p+prop_header(p),a[2]);else ww(p+prop_header(p),a[2]);break;
+    case 1:ww((uint16_t)(x+2*sy),a[2]);break;case 2:wb((uint16_t)(x+sy),a[2]);break;
+    case 3:if(!x)break;p=prop_find(x,y);if(!p)fatal("put missing property");if(prop_length(p)==1)wb(p+prop_header(p),a[2]);else ww(p+prop_header(p),a[2]);break;
     case 4:v=read_line(x,y,n>2?a[2]:0,n>3?a[3]:0);if(V5P)store(v);break;case 5:zout(x);break;case 6:number(sx);break;
     case 7:if(sx<=0){vm.random=sx?-(int)sx:0x12345678;store(0);}else{vm.random^=vm.random<<13;vm.random^=vm.random>>17;vm.random^=vm.random<<5;store(vm.random%x+1);}break;
     case 8:push(x);break;case 9:if(version==6){if(n){unsigned size=rw(x)+1;ww(x,size);v=rw(x+2U*size);}else v=pop();store(v);}else setvar(x,pop(),1);break;
     case 10:console_story_flush();if(SCR)screen_flush();split_lines=x;if(SCR&&version!=6)screen_split(x);break;case 11:{unsigned sw=x;if(version==6){if(x!=0xFFFD)v6cur=x>7?0:x;console_story_flush();screen_flush();output_window=0;v6_select();break;}console_story_flush();if(SCR)screen_flush();output_window=sw&&split_lines;if(SCR)screen_window(sw);break;}
-    case 19:output_stream(sx,y,n);break;
+    case 19:output_stream(sx,y,n,n>2?a[2]:0);break;
     case 13:screen_erase(sx);break;case 14:if(x==1)screen_erase_line();break;case 15:if(version==6){if(sx<0)break;v6_cursor(n>2?a[2]:8,x,y);}else screen_cursor(x,y);break; /* V6: y -1/-2 = cursor off/on (ignored); positions clamp to the 80x32 grid */
     case 16:screen_flush();if(version==6){const struct v6win *w=V6W(0xFFFD);ww(x,w->p[4]);ww(x+2,w->p[5]);}else{ww(x,screen.row[screen.window]+1);ww(x+2,screen.col[screen.window]+1);}break;
     case 17:screen_style(x);break;case 18:screen_flush();screen.buffer=x!=0;break;case 20:break;
@@ -834,8 +887,12 @@ static void execute(void) {
     case 3:store(sy>=0?(y<16?x<<y:0):(sy>-16?sx>>-sy:(sx<0?65535:0)));break;
     case 4:screen_flush();if(version==6){struct v6win *w=V6W(0xFFFD);v=w->p[12];if(!x)store(v);else if(x==1||x==3||x==4){w->p[12]=x;store(v);}else store(0);break;}   /* V6: font is a window property; font 3 = character graphics */
       v=screen.font;if(x==1||x==4){screen.font=x;store(v);}else store(x?0:v);break;
-    case 9:undo_size=snapshot_size();for(unsigned i=0;i<undo_size;i+=512){unsigned k=undo_size-i;if(k>512)k=512;snapshot_read(i,sector_buf,k);copy_in(undo_image+i,sector_buf,k);}store(1);break;
-    case 10:if(!undo_size){store(0);break;}for(unsigned i=0;i<undo_size;i+=512){unsigned k=undo_size-i;if(k>512)k=512;copy_out(sector_buf,undo_image+i,k);snapshot_write(i,sector_buf,k);}undo_size=0;store(2);display_move(screen.row[screen.window],screen.col[screen.window]);break;
+    case 9:{unsigned slot=undo_head,len=snapshot_size();undo_head=(undo_head+1)%UNDO_LEVELS;if(undo_size<UNDO_LEVELS)undo_size++;undo_len[slot]=len;
+      for(unsigned i=0;i<len;i+=512){unsigned k=len-i;if(k>512)k=512;snapshot_read(i,sector_buf,k);copy_in(undo_image+(uint32_t)slot*STORAGE_BANK_BYTES+i,sector_buf,k);}store(1);break;}
+    case 10:{if(!undo_size){store(0);break;}unsigned slot=(undo_head+UNDO_LEVELS-1)%UNDO_LEVELS,len=undo_len[slot];undo_head=slot;undo_size--;
+      for(unsigned i=0;i<len;i+=512){unsigned k=len-i;if(k>512)k=512;copy_out(sector_buf,undo_image+(uint32_t)slot*STORAGE_BANK_BYTES+i,k);snapshot_write(i,sector_buf,k);}
+      /* snapshot_write restored the machine; the undo stack itself is firmware state, kept (minus the level just used) */
+      store(2);display_move(screen.row[screen.window],screen.col[screen.window]);break;}
     case 11:unicode_out(x);break;case 12:store(unicode_printable(x)?1|(unicode_zscii(x)?2:0):0);break;
     case 5:case 7:{ /* draw_picture / erase_picture: y,x are window-relative cells (0 = cursor position) */
       const struct v6win *w=V6W(0xFFFD);unsigned py=n>1?y:0,px=n>2?a[2]:0;
@@ -863,6 +920,18 @@ break;} /* get_wind_prop */
     case 23:mouse_win=(x==0xFFFF)?-1:(int)(V6W(x)-v6w);break; /* mouse_window */
     case 28:break; /* picture_table */
     case 27:branch(make_menu(x,y));break; /* make_menu number table */
+    case 13:{ /* set_true_colour fg bg: 15-bit colours (or -1 current / -2 default); no colour display, only recorded in the V6 window properties */
+      if(version==6){struct v6win *w=V6W(0xFFFD);if(x<0x8000)w->p[16]=x;if(y<0x8000)w->p[17]=y;}
+      break;}
+    case 29:{ /* buffer_screen mode -> previous mode (V6): -1 only queries */
+      screen_flush();store(screen.buffer?1:0);if(x!=0xFFFF)screen.buffer=x!=0;break;}
+    case 26:{ /* print_form: table of (length word, ZSCII chars) lines ended by a zero length; each line starts at the column of the first */
+      uint32_t ta=x;unsigned col=SCR?screen_col_get():0,first=1;
+      for(;;){unsigned cnt=rw(ta);ta+=2;if(!cnt)break;
+        if(!first){zout('\n');if(SCR){screen_flush();screen_col_set(col);}}
+        while(cnt--)zout(rb(ta++));
+        first=0;}
+      break;}
     default:bad_op(4,op);
   }
 }

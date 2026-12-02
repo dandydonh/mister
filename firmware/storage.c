@@ -83,12 +83,12 @@ int storage_init(void) {
   if(!blorb_exec(container_length,&off,&len)){off=0;len=container_length;}
   if(len>Z_STORY_MAX)return 0;
   unsigned v=CONT[off];
-  if(v<3||v>6)return 0;
+  if(v<1||v>6)return 0;
   /* Files are often padded (e.g. to whole sectors). Use the length declared in the header
    * (word at 0x1a: x2 for V3, x4 for V4/V5) when it is plausible; padding after it is ignored. */
-  uint32_t declared=(((uint32_t)CONT[off+26]<<8)|CONT[off+27])*(v==3?2U:v==6?8U:4U);
+  uint32_t declared=(((uint32_t)CONT[off+26]<<8)|CONT[off+27])*(v<=3?2U:v==6?8U:4U);
   if(declared>=64&&declared<=len)len=declared;
-  if(v==3&&len>V3_STORY_MAX)return 0;
+  if(v<=3&&len>V3_STORY_MAX)return 0;
   /* Copy story -> 0x30000000 as whole words (the SDRAM module ignores byte masks on writes). */
   uint32_t words=(len+3)/4,sh=(off&3)*8;const volatile uint32_t *src=CONT_W+(off>>2);
   uint32_t cur=src[0];

@@ -78,25 +78,33 @@ static void v6_newline(struct v6win *w) {
       unsigned t,l,r,c;win_cells(w,&t,&l,&r,&c);
       display_scroll_rect(t,l,r,c,1);gfx_scroll(v6cur,w->p[0],w->p[1],w->p[2],w->p[3],(int)UH);
       w->p[15]++;
-      if(v6cur==0&&!editing)console_page(t);
     } else w->p[4]=1;
   } else w->p[4]+=UH;
+  /* [MORE]: as Frotz, count every line (not only scrolls) of the main scrolling window since the last input/erase, so a long opening
+   * page pauses before its first lines scroll off the top. The prompt sits at the window's left edge. */
+  if(v6cur==0&&!editing&&(w->p[14]&2)){unsigned t,l,r,c;win_cells(w,&t,&l,&r,&c);v6_sync(1);console_more_column((w->p[1]-1+UW-1)/UW);console_page(t);}
 }
 /* Font 3 (Infocom's character-graphics font, Z-spec 16.1) drawn with Unicode box-drawing / block / arrow glyphs from the glyph cache. Entries are for
- * ASCII 33..126; 0 = leave the character alone (the runes 'a'..'z' have no glyphs in the font file). */
+ * ASCII 33..126; 0 = leave the character alone. 97..122 are the Anglian runes a..z. */
 static const uint16_t font3_tab[94]={
  0x2190,0x2192,0x2571,0x2572,0x0020,0x2500,0x2500,0x2502,0x2502,0x2534,0x252C,0x251C,0x2524,0x2514,0x250C,0x2510,   /* 33..48 */
  0x2518,0x2514,0x250C,0x2510,0x2518,0x2588,0x2580,0x2584,0x258C,0x2590,0x2584,0x2580,0x258C,0x2590,0x259D,0x2597,   /* 49..64 */
  0x2596,0x2598,0x259D,0x2597,0x2596,0x2598,0x00B7,0x00B7,0x00B7,0x00B7,0x2594,0x2581,0x258F,0x2595,0x2550,0x258F,   /* 65..80 */
  0x258E,0x258D,0x258C,0x258B,0x258A,0x2589,0x2588,0x2502,0x2502,0x2573,0x253C,0x2191,0x2193,0x2191,0x25A1,0,       /* 81..96 */
- 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,                                                          /* 97..122 */
+ 0x16AA,0x16D2,0x16C7,0x16DE,0x16D6,0x16A0,0x16B7,0x16BB,0x16C1,0x16C4,0x16E3,0x16DA,0x16D7,0x16BE,0x16A9,0x16C8,0x16B3,0x16B1,0x16CB,0x16CF,0x16A2,0x16E0,0x16B9,0x16C9,0x16A3,0x16DF,   /* 97..122: Anglian runes a..z (Z-spec 16.1 Remarks; boot3.rom carries U+16A0.. from FreeMono) */
  0x2592,0x2593,0x2592,0x2593                                                                                  /* 123..126 */
 };
+/* does a glyph of 'width' cells at the cursor overflow the window? by units, and by whole cells (units can allow one more than the rounded-up cell grid) */
+static int v6_over(const struct v6win *w,unsigned width) {
+  if(w->p[5]+UW*width-1>(unsigned)(w->p[3]-w->p[7]))return 1;
+  unsigned lastc=w->p[3]>=2*UW?(w->p[1]-1+w->p[3]-w->p[7])/UW:0;
+  return lastc&&(w->p[14]&1)&&cursor_col(w)+width>lastc;
+}
 static void v6_glyph(int c,unsigned width) {
   struct v6win *w=CW();
   if(c==8){if(w->p[5]>w->p[6]+1)w->p[5]-=UW;if(w->p[5]<w->p[6]+1)w->p[5]=w->p[6]+1;v6_sync(1);return;}
   if(c==13)c='\n';
-  if(c=='\n'||w->p[5]+UW*width-1>(unsigned)(w->p[3]-w->p[7])) {
+  if(c=='\n'||v6_over(w,width)) {
     int nl=c=='\n'||(w->p[14]&1);
     if(nl){edit_lines++;v6_newline(w);
       if(c=='\n')w->wrap=w->p[5];else if(w->wrap>w->p[5]&&w->wrap<=(unsigned)(w->p[3]-w->p[7]))w->p[5]=w->wrap;   /* wrapped line returns to where the line was positioned */
@@ -171,7 +179,7 @@ void screen_flush(void) {
   screen.word_length=0;
   unsigned width=0;const char *p=word;
   while(*p)width+=unicode_columns(unicode_utf8(&p));
-  if(screen_v6){const struct v6win *w=CW();if((w->p[14]&1)&&w->p[5]>w->p[6]+1&&w->p[5]+UW*width-1>(unsigned)(w->p[3]-w->p[7]))screen_char('\n');}
+  if(screen_v6){const struct v6win *w=CW();if((w->p[14]&1)&&w->p[5]>w->p[6]+1&&v6_over(w,width))screen_char('\n');}
   else if(screen.col[0]&&screen.col[0]+width>CONSOLE_COLUMNS)screen_char('\n');
   p=word;while(*p){unsigned c=unicode_utf8(&p);screen_glyph(c,unicode_columns(c));}
 }
@@ -205,9 +213,10 @@ void screen_edit_clear(void) {
 }
 void screen_erase(int window) {
   screen_flush();
+  if(screen_v6&&window==-3)window=(int)v6cur;   /* V6: window -3 = the current window (as Frotz winarg0) */
   if(screen_v6) {
-    if(window==-1||window==-2){display_clear(0,32);gfx_clear_all();if(window==-1)for(unsigned i=0;i<8;i++)v6w[i].p[4]=v6w[i].p[5]=1;}
-    else if(window>=0&&window<=7){struct v6win *w=&v6w[window];unsigned t,l,r,c;win_cells(w,&t,&l,&r,&c);display_clear_rect(t,l,r,c);gfx_clear_units(w->p[0],w->p[1],w->p[2],w->p[3],window);w->p[4]=1;w->p[5]=w->p[6]+1;w->wrap=w->p[5];w->p[15]=0;if(window<7)v6_trim_outside();}
+    if(window==-1||window==-2){console_page_reset();display_clear(0,32);gfx_clear_all();if(window==-1)for(unsigned i=0;i<8;i++)v6w[i].p[4]=v6w[i].p[5]=1;}
+    else if(window>=0&&window<=7){struct v6win *w=&v6w[window];unsigned t,l,r,c;win_cells(w,&t,&l,&r,&c);display_clear_rect(t,l,r,c);gfx_clear_units(w->p[0],w->p[1],w->p[2],w->p[3],window);w->p[4]=1;w->p[5]=w->p[6]+1;w->wrap=w->p[5];w->p[15]=0;if(window==0)console_page_reset();if(window<7)v6_trim_outside();}
     else fatal("invalid erase window");
     if(window==-1)CW()->p[4]=CW()->p[5]=1;
     v6_sync(1);return;

@@ -29,3 +29,7 @@ sim/base/
 sim/mr/
 sim/res/
 sim/zk/
+
+host/obj/
+host/asan/
+host/zhost
