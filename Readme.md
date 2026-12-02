@@ -1,6 +1,6 @@
 # MiSTer Z-machine core
 
-A MiSTer FPGA core that plays Infocom-style Z-machine stories (versions 3, 4, 5 and 6, including the pictures of Infocom's V6 games). It is a PicoRV32 soft CPU running a C Z-machine interpreter, with 80x32 text output over HDMI (green phosphor, Unicode text) and an optional 320x200 picture layer. Saves go to `saves/Zork/` on the SD card.
+A MiSTer FPGA core that plays Infocom-style Z-machine stories (versions 1 to 6, including the pictures, mouse and menus of Infocom's V6 games; V1 and V2 are implemented but untested). It is a PicoRV32 soft CPU running a C Z-machine interpreter, with 80x32 text output over HDMI (green phosphor, Unicode text) and an optional 320x200 picture layer. Saves go to `saves/Zork/` on the SD card.
 
 ## Build
 
@@ -40,11 +40,26 @@ To play a V6 story with pictures, load the picture file first and the story last
 </mistergamedescription>
 ```
 
-A V6 story without a picture file runs as a text game. Saving, restoring and undo work as in the other versions. Not implemented yet: the V6 font 3.
+A V6 story without a picture file runs as a text game. Saving, restoring and undo (up to 8 levels) work as in the other versions.
+
+Other V6 behaviour:
+
+- **[MORE]**: when the main window has printed a screenful of lines since the last input, the core shows `[MORE]` at the window's left edge and waits for a key, as other interpreters do.
+- **Font 3** (character graphics): box-drawing, block and arrow characters are drawn from the font file, and the lowercase codes are Anglian runes (Z-spec 16.1), so Journey's borders work and runes are ready for stories that print them. The rune glyphs need the current `boot3.rom`.
+- **Menus**: stories that use `make_menu` (Journey) get a menu bar opened with **F10** or the right mouse button; navigate with the arrow keys, Enter and Esc, or the mouse.
+- **Formatted text**: `print_form` and the width form of `output_stream 3` are implemented (Arthur needs both).
+
+### Stories that need a Blorb
+
+The Infocom V6 stories on the Mac or DOS disk images keep their pictures in files this core cannot read, so use the picture Blorb from the [IF Archive](https://www.ifarchive.org/if-archive/infocom/media/blorb/) (`Shogun.blb`, `Journey.blb`, `Arthur.blb`, `ZorkZero.blb`, ...) instead. The core does not check that the Blorb release matches the story, but pictures only line up when the picture numbers match; Shogun release 322, Journey release 26 and Arthur release 74 are known to work with the archive Blorbs (Arthur release 54 lays its screen out differently and is not supported).
+
+- The story file inside a disk image is the Z-code itself: rename it `.z6` (for example `SHOGUN.ZIP` on the DOS disk is not a zip but the story file). Mac StuffIt archives (`.sit`) can be unpacked with `unar`; the story is `STORY.DATA`.
+- Use a launcher like the one above, with the Blorb at index 2 and the story at index 0.
+- Shogun's start menu: a letter only moves the highlight, press Enter to confirm. Arthur asks "restore a saved position?" first (press N).
 
 ## Mouse
 
-V6 stories that use the mouse (for example the compass in Zork Zero) work with a USB mouse. The core draws an arrow pointer over the display, clamped to the screen, and passes the left button and click position to the game. Mouse input is only enabled for V6 stories. Not implemented: double-click, the right button and menus.
+V6 stories that use the mouse (for example the compass in Zork Zero) work with a USB mouse. The core draws an arrow pointer over the display, clamped to the screen, and passes the left button and click position to the game. Mouse input is only enabled for V6 stories. The right button opens the menu in stories that have one (otherwise it is a single click), and a second left click within half a second and a few pixels is reported as a double-click for stories that list it as a terminating character.
 
 ## Sound
 
@@ -61,11 +76,13 @@ V3 stories have their own status line. V4 and V5 stories do not, so the core res
 
 ## Unicode
 
-The HDMI display shows ASCII, Latin-1 (accented letters), oe/OE, curly quotes, en/em dashes, ellipsis, bullet and the euro sign from a font built into the core. Everything else a story prints with `print_unicode` or the Z-machine Unicode table comes from the font file `boot3.rom`: about 2,900 more glyphs (Latin Extended, Greek, Cyrillic, symbols, arrows, math, box drawing and more). The firmware loads glyphs from the file into a 1024-slot glyph cache on demand and frees slots that are no longer on screen. The font file is loaded into SDRAM at start-up (it can also be loaded with **Load Font** in the OSD). Without it the core still works and the extra characters show as `?`.
+The HDMI display shows ASCII, Latin-1 (accented letters), oe/OE, curly quotes, en/em dashes, ellipsis, bullet and the euro sign from a font built into the core. Everything else a story prints with `print_unicode` or the Z-machine Unicode table comes from the font file `boot3.rom`: about 3,000 more glyphs (Latin Extended, Greek, Cyrillic, symbols, arrows, math, box drawing, Runic and more). The firmware loads glyphs from the file into a 1024-slot glyph cache on demand and frees slots that are no longer on screen. The font file is loaded into SDRAM at start-up (it can also be loaded with **Load Font** in the OSD). Without it the core still works and the extra characters show as `?`.
 
 Not supported: Arabic and Hebrew (shaping, right-to-left), CJK and other double-width characters, and combining marks.
 
 The glyphs are rendered from DejaVu Sans Mono (Bitstream Vera and DejaVu license, https://dejavu-fonts.github.io/License.html) at 16x22 pixels. Copyright (c) Bitstream, Inc. and Tavmjong Bah. The font file is a derivative of that font and is distributed under the same license terms.
+
+The Runic glyphs (U+16A0 to U+16F0, used by font 3) are rendered from GNU FreeFont FreeMono (GPL version 3 or later with the font exception, https://www.gnu.org/software/freefont/).
 
 ## Stories
 
@@ -84,6 +101,21 @@ SHA-256:
 ```
 
 Other Z-machine stories (`.z3`, `.z5`, `.dat`) work too; add your own.
+
+## Compatibility
+
+The core passes the Czech conformance suite (406 tests, 0 failures) and the Praxix tests for the Z-machine 1.1 standard (standard revision 1.1 is reported to games), and Strict Z (object 0 and other invalid operands are tolerated rather than fatal). Not implemented: the draft 1.2 `@gestalt` opcode, transcript and command-file streams (streams 2 and 4 print a notice), input stream 1, colours (the display is green phosphor; `set_colour` and `set_true_colour` are accepted and ignored), and save/restore to an auxiliary table.
+
+## Host test runner
+
+`host/` builds the interpreter firmware as a normal PC program, so opcodes and V6 window logic can be tested in seconds without a bitstream build:
+
+```
+host/build.sh
+host/zhost STORY [KEYS] [BLORB]
+```
+
+`KEYS` is the text to type (`\n` is Enter, `\xHH` a byte); when it runs out the 80x32 text layer is printed. The picture Blorb is optional and only supplies picture sizes (draw calls are logged). `ZSNAP=n` prints the screen after every n-th key prompt and `ZVERBOSE=1` logs picture and window calls. For example, `host/zhost czech.z5 '\n\n\n'` runs the Czech suite. The host build uses the same `firmware/` sources, so the result matches the hardware.
 
 ## Simulation
 
